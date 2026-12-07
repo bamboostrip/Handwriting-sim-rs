@@ -826,6 +826,33 @@ html.dark .setup-note.is-warn {
   color: #f0c27a;
 }
 
+.import-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.import-note-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-note-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.import-note-close:hover {
+  opacity: 1;
+}
+
 .step-summary {
   display: flex;
   align-items: center;

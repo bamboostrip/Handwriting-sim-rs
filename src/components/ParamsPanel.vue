@@ -197,6 +197,12 @@ function expandRegions(): void {
         <div v-if="store.presetNotice" class="hint-line setup-note is-warn">
           {{ store.presetNotice }}
         </div>
+        <div v-if="store.importNotice" class="hint-line setup-note is-warn import-note">
+          <span class="import-note-text">{{ store.importNotice }}</span>
+          <button class="import-note-close" type="button" title="关闭" @click="store.importNotice = ''">
+            ×
+          </button>
+        </div>
       </div>
 
       <QuickChecklist />

@@ -20,6 +20,7 @@ use quick_xml::Reader;
 use zip::ZipArchive;
 
 use crate::core::models::{Align, Paragraph, TextRun, TextRunStyle};
+use crate::core::omml;
 
 /// 段落直接格式（来自 document.xml 的 `w:pPr`）。
 #[derive(Default, Clone, Debug)]
@@ -94,6 +95,35 @@ impl Default for ParsedCell {
     }
 }
 
+/// Word 公式（OMML）导入报告。
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DocxMathReport {
+    /// 识别到的 OMML 公式数（顶层 `m:oMath` / `m:oMathPara` 各算 1）
+    pub equations: usize,
+    /// 成功转换且无未知结构
+    pub converted: usize,
+    /// 有未知结构但给出了尽力结果
+    pub degraded: usize,
+    /// 无法转换、已插入 `[公式]` 占位
+    pub placeholder: usize,
+    /// OLE 对象数（`w:object`）
+    pub ole_objects: usize,
+    /// 未识别结构样本（去重，最多 5 条）
+    pub unknown: Vec<String>,
+}
+
+/// 报告中最多保留的未识别结构名数量。
+const MAX_UNKNOWN_SAMPLES: usize = 5;
+
+impl DocxMathReport {
+    fn note_unknown(&mut self, name: &str) {
+        if self.unknown.len() < MAX_UNKNOWN_SAMPLES && !self.unknown.iter().any(|u| u == name) {
+            self.unknown.push(name.to_string());
+        }
+    }
+}
+
 /// 样式定义（来自 styles.xml 的 `w:style`）。
 struct StyleDef {
     style_id: String,
@@ -107,6 +137,14 @@ struct StyleDef {
 
 /// 从 docx 读取段落（忽略空段），对齐/首行缩进还原，并提取 Run 级富文本样式与标签。
 pub fn load_paragraphs(path: &Path, font_size: f32) -> Result<Vec<Paragraph>, String> {
+    load_paragraphs_with_report(path, font_size).map(|(paragraphs, _)| paragraphs)
+}
+
+/// 同 [`load_paragraphs`]，额外返回 Word 公式（OMML）导入报告。
+pub fn load_paragraphs_with_report(
+    path: &Path,
+    font_size: f32,
+) -> Result<(Vec<Paragraph>, DocxMathReport), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("读取 docx {path:?} 失败：{e}"))?;
     let mut archive =
         ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|e| format!("解压 docx {path:?} 失败：{e}"))?;
@@ -115,7 +153,8 @@ pub fn load_paragraphs(path: &Path, font_size: f32) -> Result<Vec<Paragraph>, St
     let styles_xml = read_entry_optional(&mut archive, "word/styles.xml");
 
     let mut registry = StyleRegistry::new();
-    let parsed_stream = parse_body_stream(&document_xml, &mut registry)?;
+    let mut report = DocxMathReport::default();
+    let parsed_stream = parse_body_stream(&document_xml, &mut registry, &mut report, true)?;
     let parsed_paras: Vec<ParsedParagraph> = parsed_stream
         .into_iter()
         .filter_map(|el| match el {
@@ -174,7 +213,7 @@ pub fn load_paragraphs(path: &Path, font_size: f32) -> Result<Vec<Paragraph>, St
         }
     }
 
-    Ok(result)
+    Ok((result, report))
 }
 
 /// 探测文档的主字体名称（优先从印刷体或未高亮片段统计最常出现的字体族名）。
@@ -615,7 +654,15 @@ fn handle_p_pr_tag(e: &quick_xml::events::BytesStart, fmt: &mut ParaFmt) {
 }
 
 /// 解析 document.xml，返回 body 元素流（段落与表格按文档顺序交错）。
-fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<BodyElement>, String> {
+///
+/// `convert_math = true` 时把 OMML 公式转成 `$…$` / `$$…$$` 文本并写入报告；
+/// 底图导入路径传 `false`，保持改造前的拍平文本（表格匹配依赖它）。
+fn parse_body_stream(
+    xml: &str,
+    registry: &mut StyleRegistry,
+    report: &mut DocxMathReport,
+    convert_math: bool,
+) -> Result<Vec<BodyElement>, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
 
@@ -629,6 +676,7 @@ fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<Body
     let mut in_run = false;
     let mut in_r_pr = false;
     let mut in_t = false;
+    let mut in_object: usize = 0;
 
     let mut cur_runs: Vec<TextRun> = Vec::new();
     let mut cur_run_text = String::new();
@@ -655,6 +703,41 @@ fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<Body
                     }
                     continue;
                 }
+                // Word 公式：整棵 OMML 子树交给 omml 转换器，转成普通文本 run。
+                // 只在文字导入模式、正文/单元格段落、且不在嵌套表格里时拦截。
+                if convert_math
+                    && (in_body_para || in_cell_para)
+                    && cell_inner_tbl == 0
+                    && matches!(name, b"oMath" | b"oMathPara")
+                {
+                    flush_pending_run(&mut cur_run_text, &mut cur_run_props, &cur_fmt, &mut cur_runs, registry);
+                    // slice reader：返回开始/结束标签之间的原始内部 XML（含子元素标记），
+                    // 并吃掉对应结束标签；主循环不会再看到这棵子树。
+                    let inner = reader
+                        .read_text(e.name())
+                        .map_err(|err| format!("解析公式 XML 失败：{err}"))?;
+                    let display = name == b"oMathPara";
+                    let converted = omml::convert(inner.as_ref(), display);
+                    report.equations += 1;
+                    for unknown in &converted.unknown {
+                        report.note_unknown(unknown);
+                    }
+                    if converted.placeholder {
+                        report.placeholder += 1;
+                        cur_run_text.push_str(omml::PLACEHOLDER);
+                    } else {
+                        if converted.degraded {
+                            report.degraded += 1;
+                        } else {
+                            report.converted += 1;
+                        }
+                        let delim = if display { "$$" } else { "$" };
+                        cur_run_text.push_str(delim);
+                        cur_run_text.push_str(&converted.latex);
+                        cur_run_text.push_str(delim);
+                    }
+                    continue;
+                }
                 match name {
                     b"tbl" => {
                         tbl_depth += 1;
@@ -668,6 +751,9 @@ fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<Body
                     // 文本框（w:txbxContent）内的 w:p/w:r 会破坏外层段落状态，整体跳过
                     b"txbxContent" => txbx_depth += 1,
                     b"tblGrid" if tbl_depth == 1 && cur_row.is_none() => in_tbl_grid = true,
+                    // OLE 对象（MathType 等）：只在外层 w:object 上计一次，
+                    // 里面的 v:imagedata 不重复计（普通 VML 图片也用它，不能当公式）。
+                    b"object" => in_object += 1,
                     b"gridCol" if in_tbl_grid => {
                         if let Some(t) = cur_table.as_mut() {
                             t.grid_cols += 1;
@@ -737,6 +823,7 @@ fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<Body
                 }
                 match local_name(e.name().as_ref().as_bytes()) {
                     b"tab" if in_body_para || in_cell_para => cur_run_text.push('\t'),
+                    b"object" => report.ole_objects += 1,
                     b"br" | b"cr" if in_body_para || in_cell_para => cur_run_text.push('\n'),
                     // 实际文档中 w:gridCol 为自闭合（无子元素），需在 Empty 事件计数
                     b"gridCol" if in_tbl_grid => {
@@ -839,6 +926,12 @@ fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<Body
                         in_tc_pr = false;
                     }
                     b"tcPr" => in_tc_pr = false,
+                    b"object" => {
+                        if in_object > 0 {
+                            in_object -= 1;
+                            report.ole_objects += 1;
+                        }
+                    }
                     b"t" => in_t = false,
                     b"rPr" => in_r_pr = false,
                     b"r" => {
@@ -891,10 +984,20 @@ fn parse_body_stream(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<Body
     Ok(elements)
 }
 
-/// 供 docx_tables 单元测试触发解析（crate 内可见）。
+/// 供 docx_tables 单元测试触发解析（crate 内可见；保持改造前的拍平行为）。
 #[cfg(test)]
 pub(crate) fn parse_body_stream_for_test(xml: &str, registry: &mut StyleRegistry) -> Result<Vec<BodyElement>, String> {
-    parse_body_stream(xml, registry)
+    parse_body_stream(xml, registry, &mut DocxMathReport::default(), false)
+}
+
+/// 供公式集成测试触发解析（crate 内可见；开启 OMML 转换）。
+#[cfg(test)]
+pub(crate) fn parse_body_stream_math_for_test(
+    xml: &str,
+    registry: &mut StyleRegistry,
+    report: &mut DocxMathReport,
+) -> Result<Vec<BodyElement>, String> {
+    parse_body_stream(xml, registry, report, true)
 }
 
 /// 把累积中的 run 文本落为 TextRun（run 开始/结束、段落结束时调用）。
@@ -1140,7 +1243,51 @@ pub(crate) fn load_body_stream(path: &Path) -> Result<Vec<BodyElement>, String> 
         ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|e| format!("解压 docx {path:?} 失败：{e}"))?;
     let document_xml = read_entry(&mut archive, "word/document.xml")?;
     let mut registry = StyleRegistry::new();
-    parse_body_stream(&document_xml, &mut registry)
+    let mut report = DocxMathReport::default();
+    parse_body_stream(&document_xml, &mut registry, &mut report, false)
+}
+
+/// 统计 docx 里的 OMML 公式数（底图导入提示用；只数 `m:oMath`，
+/// 不数外层 `m:oMathPara`，避免一个公式算两次）。
+pub fn count_omml_formulas(path: &Path) -> Result<usize, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取 docx {path:?} 失败：{e}"))?;
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|e| format!("解压 docx {path:?} 失败：{e}"))?;
+    let document_xml = read_entry(&mut archive, "word/document.xml")?;
+
+    let mut reader = Reader::from_str(&document_xml);
+    let mut count = 0usize;
+    // 文本框里的公式在文字导入时本来就被跳过，计数也跳过，口径保持一致。
+    let mut txbx_depth = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let qname = e.name();
+                let name = local_name(qname.as_ref().as_bytes());
+                if name == b"txbxContent" {
+                    txbx_depth += 1;
+                } else if txbx_depth == 0 && name == b"oMath" {
+                    count += 1;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let qname = e.name();
+                if txbx_depth == 0 && local_name(qname.as_ref().as_bytes()) == b"oMath" {
+                    count += 1;
+                }
+            }
+            Ok(Event::End(e)) => {
+                let qname = e.name();
+                if local_name(qname.as_ref().as_bytes()) == b"txbxContent" {
+                    txbx_depth = txbx_depth.saturating_sub(1);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("解析 document.xml 失败：{e}")),
+            _ => {}
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -1648,7 +1795,7 @@ mod tests {
     fn body_stream_parses_table_structure() {
         let document_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>表前段落</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>合并格</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>丙</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t></w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>丁</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>表后段落</w:t></w:r></w:p></w:body></w:document>"#;
         let mut registry = StyleRegistry::new();
-        let stream = parse_body_stream(document_xml, &mut registry).unwrap();
+        let stream = parse_body_stream_for_test(document_xml, &mut registry).unwrap();
         assert_eq!(stream.len(), 3);
         assert!(matches!(&stream[0], BodyElement::Paragraph(p) if p.runs[0].text == "表前段落"));
         assert!(matches!(&stream[2], BodyElement::Paragraph(p) if p.runs[0].text == "表后段落"));
@@ -1689,7 +1836,7 @@ mod tests {
     fn nested_table_content_not_leaked_into_outer_cell() {
         let document_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>外层</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>内层</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl></w:body></w:document>"#;
         let mut registry = StyleRegistry::new();
-        let stream = parse_body_stream(document_xml, &mut registry).unwrap();
+        let stream = parse_body_stream_for_test(document_xml, &mut registry).unwrap();
         let table = match &stream[0] { BodyElement::Table(t) => t, _ => panic!() };
         let text: String = table.rows[0].cells[0].runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "外层");
@@ -1701,7 +1848,7 @@ mod tests {
         // 否则 row_col_cursor 与后续格 col_start 会被污染
         let document_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="3"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>内层</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc><w:tc><w:p><w:r><w:t>次格</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
         let mut registry = StyleRegistry::new();
-        let stream = parse_body_stream(document_xml, &mut registry).unwrap();
+        let stream = parse_body_stream_for_test(document_xml, &mut registry).unwrap();
         let table = match &stream[0] { BodyElement::Table(t) => t, _ => panic!() };
         let c00 = &table.rows[0].cells[0];
         assert_eq!(c00.grid_span, 1, "嵌套表格的 gridSpan 不应泄入外层格");
@@ -1716,10 +1863,162 @@ mod tests {
         // tblGrid 列数应直接计数，而非走首行 gridSpan 总和回退
         let document_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="850"/><w:gridCol w:w="850"/><w:gridCol w:w="850"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>仅一格</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
         let mut registry = StyleRegistry::new();
-        let stream = parse_body_stream(document_xml, &mut registry).unwrap();
+        let stream = parse_body_stream_for_test(document_xml, &mut registry).unwrap();
         let table = match &stream[0] { BodyElement::Table(t) => t, _ => panic!() };
         assert_eq!(table.grid_cols, 3, "自闭合 gridCol 应计入 tblGrid 列数（首行回退只会得 1）");
         assert_eq!(table.rows[0].cells.len(), 1);
         assert_eq!(table.rows[0].cells[0].grid_span, 1);
+    }
+
+    // ---------------------------------------------------------------- OMML 公式导入
+
+    /// 带数学命名空间的最小 document.xml。
+    fn math_document(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>{body}</w:body></w:document>"#
+        )
+    }
+
+    /// `\frac{-b}{2a}` 的 OMML 形态。
+    const QUADRATIC: &str = r#"<m:oMath><m:f><m:num><m:r><m:t>-b</m:t></m:r></m:num><m:den><m:r><m:t>2a</m:t></m:r></m:den></m:f></m:oMath>"#;
+
+    fn import_math_docx(body: &str) -> (Vec<Paragraph>, DocxMathReport) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("math.docx");
+        std::fs::write(&path, zip_docx(math_document(body).as_bytes(), None)).unwrap();
+        load_paragraphs_with_report(&path, 36.0).unwrap()
+    }
+
+    #[test]
+    fn omml_inline_keeps_run_order_and_converts() {
+        let body = format!(r#"<w:p><w:r><w:t>求</w:t></w:r>{QUADRATIC}<w:r><w:t>的值</w:t></w:r></w:p>"#);
+        let (paras, report) = import_math_docx(&body);
+        assert_eq!(paras.len(), 1);
+        let texts: Vec<&str> = paras[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec!["求", r"$\frac{-b}{2a}$", "的值"]);
+        assert_eq!(report.equations, 1);
+        assert_eq!(report.converted, 1);
+        assert_eq!(report.placeholder, 0);
+        assert_eq!(report.degraded, 0);
+    }
+
+    #[test]
+    fn omml_display_equation_becomes_double_dollar() {
+        let body = r#"<w:p><m:oMathPara><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p>"#;
+        let (paras, report) = import_math_docx(body);
+        assert_eq!(paras.len(), 1);
+        assert_eq!(paras[0].text, "$$x$$");
+        assert_eq!(report.equations, 1);
+    }
+
+    #[test]
+    fn math_mode_is_opt_in_and_legacy_text_is_flat() {
+        let xml = math_document(&format!(r#"<w:p>{QUADRATIC}</w:p>"#));
+        let mut registry = StyleRegistry::new();
+        let legacy = parse_body_stream_for_test(&xml, &mut registry).unwrap();
+        let legacy_text: String = match &legacy[0] {
+            BodyElement::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => panic!("应为段落"),
+        };
+        assert_eq!(legacy_text, "-b2a", "关闭转换时必须保持改造前的拍平文本");
+
+        let mut registry = StyleRegistry::new();
+        let mut report = DocxMathReport::default();
+        let converted = parse_body_stream_math_for_test(&xml, &mut registry, &mut report).unwrap();
+        let converted_text: String = match &converted[0] {
+            BodyElement::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => panic!("应为段落"),
+        };
+        assert_eq!(converted_text, r"$\frac{-b}{2a}$");
+        assert_eq!(report.equations, 1);
+    }
+
+    #[test]
+    fn no_math_docx_output_is_unchanged_by_math_mode() {
+        let xml = math_document(r#"<w:p><w:r><w:t>纯文字</w:t></w:r></w:p>"#);
+        let mut registry = StyleRegistry::new();
+        let legacy = parse_body_stream_for_test(&xml, &mut registry).unwrap();
+        let mut registry = StyleRegistry::new();
+        let mut report = DocxMathReport::default();
+        let converted = parse_body_stream_math_for_test(&xml, &mut registry, &mut report).unwrap();
+        assert_eq!(format!("{legacy:?}"), format!("{converted:?}"));
+        assert_eq!(report.equations, 0);
+    }
+
+    #[test]
+    fn formula_in_table_cell_is_converted() {
+        let body = format!(r#"<w:tbl><w:tr><w:tc><w:p>{QUADRATIC}</w:p></w:tc></w:tr></w:tbl>"#);
+        let xml = math_document(&body);
+        let mut registry = StyleRegistry::new();
+        let mut report = DocxMathReport::default();
+        let stream = parse_body_stream_math_for_test(&xml, &mut registry, &mut report).unwrap();
+        let table = match &stream[0] {
+            BodyElement::Table(t) => t,
+            _ => panic!("应为表格"),
+        };
+        let text: String = table.rows[0].cells[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, r"$\frac{-b}{2a}$");
+        assert_eq!(report.equations, 1);
+    }
+
+    /// 底图导入路径（`load_body_stream`）必须保持拍平文本：表格匹配依赖它。
+    #[test]
+    fn load_body_stream_keeps_flattened_math_text() {
+        let body = format!(r#"<w:tbl><w:tr><w:tc><w:p>{QUADRATIC}</w:p></w:tc></w:tr></w:tbl>"#);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bottom.docx");
+        std::fs::write(&path, zip_docx(math_document(&body).as_bytes(), None)).unwrap();
+        let stream = load_body_stream(&path).unwrap();
+        let table = match &stream[0] {
+            BodyElement::Table(t) => t,
+            _ => panic!("应为表格"),
+        };
+        let text: String = table.rows[0].cells[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "-b2a");
+    }
+
+    #[test]
+    fn ole_objects_counted_once_and_vml_images_ignored() {
+        // 第一个 v:imagedata 在 w:object 内（只随对象计一次），第二个是普通 VML 图片（不计）。
+        let body = r#"<w:p><w:r><w:object><v:shape><v:imagedata/></v:shape></w:object></w:r><w:r><w:pict><v:shape><v:imagedata/></v:shape></w:pict></w:r></w:p>"#;
+        let (_, report) = import_math_docx(body);
+        assert_eq!(report.ole_objects, 1);
+    }
+
+    #[test]
+    fn count_omml_formulas_counts_each_equation_once() {
+        let body = format!(
+            r#"<w:p>{QUADRATIC}<m:oMathPara><m:oMath><m:r><m:t>y</m:t></m:r></m:oMath></m:oMathPara></w:p>"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("count.docx");
+        std::fs::write(&path, zip_docx(math_document(&body).as_bytes(), None)).unwrap();
+        assert_eq!(count_omml_formulas(&path).unwrap(), 2);
+    }
+
+    /// 转换器输出不得制造 `{{…}}`，否则会被标签语法吃掉。
+    #[test]
+    fn math_generated_double_braces_survive_tag_splitting() {
+        let body = r#"<w:p><m:oMath><m:f><m:num><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></w:p>"#;
+        let (paras, _) = import_math_docx(body);
+        let text: String = paras[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, r"$\frac{ {x}^{2}}{2}$");
+    }
+
+    #[test]
+    fn unconvertible_formula_uses_placeholder() {
+        let body = r#"<w:p><m:oMath><m:rPr><m:sty m:val="p"/></m:rPr></m:oMath></w:p>"#;
+        let (paras, report) = import_math_docx(body);
+        assert_eq!(paras[0].text, "[公式]");
+        assert_eq!(report.equations, 1);
+        assert_eq!(report.placeholder, 1);
+    }
+
+    #[test]
+    fn unknown_structure_reports_degraded() {
+        let body = r#"<w:p><m:oMath><m:foo><m:r><m:t>x</m:t></m:r></m:foo></m:oMath></w:p>"#;
+        let (_, report) = import_math_docx(body);
+        assert_eq!(report.degraded, 1);
+        assert_eq!(report.unknown, vec!["m:foo".to_string()]);
     }
 }

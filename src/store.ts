@@ -9,6 +9,7 @@ import { createDiscreteApi } from "naive-ui";
 import { useDebounceFn } from "@vueuse/core";
 import { api, assetUrl, dialogs } from "./api";
 import type {
+  DocxMathReport,
   MathDiagnostic,
   SystemFontItem,
   UiHandwritingRole,
@@ -398,6 +399,22 @@ export const newPara = (
 export const cleanText = (s: string): string =>
   s.replace(/\u2060/g, "").replace(/[\u00a0\uffa0]/g, " ");
 
+/** 把 docx 公式导入报告拼成一条用户可读提示（没有公式时返回空串）。 */
+export function describeMathReport(
+  report: DocxMathReport | null | undefined,
+  mathEnabled: boolean,
+): string {
+  if (!report || report.equations === 0) return "";
+  const parts = [`已识别 ${report.equations} 处 Word 公式`];
+  if (report.converted > 0) parts.push(`${report.converted} 处已转为手写公式`);
+  if (report.placeholder > 0) parts.push(`${report.placeholder} 处无法转换，已用 [公式] 占位`);
+  if (report.degraded > 0) parts.push(`${report.degraded} 处结构不完整，已尽力转换，请检查`);
+  if (report.oleObjects > 0) parts.push(`另有 ${report.oleObjects} 个 OLE / 图片公式对象无法识别，已跳过`);
+  const unknown = report.unknown ?? [];
+  if (unknown.length > 0) parts.push(`未识别结构：${unknown.join("、")}`);  if (!mathEnabled) parts.push("公式识别已关闭，导入的 $…$ 会按普通文字显示");
+  return `${parts.join("；")}。`;
+}
+
 const PREVIEW_BG_COLORS = ["#c8d0ca", "#565b56"];
 
 /** 新建图形的默认样式：null = 自动（颜色跟随主墨色，线宽 / 抖动按纸张自适应）。 */
@@ -503,6 +520,8 @@ export const store = reactive({
   presetDirty: false,
   /** 预设资产缺失等非阻断提示，显示在「当前方案」卡片里 */
   presetNotice: "",
+  /** docx / 文档导入后的一次性提示（Word 公式统计等），可关闭 */
+  importNotice: "",
   /** 自动兜底选中的系统字体路径（用于提示「已自动使用系统字体」） */
   autoFontPath: "",
 
@@ -885,6 +904,7 @@ export async function loadSample(): Promise<void> {
   store.currentPresetName = "";
   store.presetDirty = false;
   store.presetNotice = "";
+  store.importNotice = "";
 
   store.fontSize = 140;
   store.wordSpacing = 0;
@@ -1406,6 +1426,7 @@ export async function importDocx(): Promise<void> {
   const p = await dialogs.pickDocx();
   if (!p) return;
   await ensureUsableFont();
+  store.importNotice = "";
 
   // Word 正文会覆盖当前内容：文档/区域/图形/已输入文字任一存在时都先确认
   const hadDoc = (store.docPages?.length ?? 0) > 0;
@@ -1475,6 +1496,8 @@ export async function importDocx(): Promise<void> {
         ),
       ),
     );
+
+    store.importNotice = describeMathReport(res.mathReport, store.mathEnabled);
 
     // 基础角色：Role 0 (主字体) 与 Role 1 (打印体)
     const role0: UiHandwritingRole = store.roles.find((r) => r.id === 0) || {
@@ -1590,6 +1613,7 @@ export async function importDocument(): Promise<void> {
   const p = await dialogs.pickDocument();
   if (!p) return;
   await ensureUsableFont();
+  store.importNotice = "";
 
   // 文档模式不显示主文字：已有正文/底图/区域时先确认，导入成功后收起旧内容
   const hadText = hasTextContent();
@@ -1664,6 +1688,10 @@ export async function importDocument(): Promise<void> {
     }
     // 成功切换后再收起正文：失败时用户的原文字还在
     if (hadText) setParagraphs([newPara()]);
+    store.importNotice =
+      (res.ommlCount ?? 0) > 0
+        ? `文档含 ${res.ommlCount} 处 Word 公式，当前按原样印刷保留；若要整卷手写，请改用「导入 docx」。`
+        : "";
     triggerPreview();
   } catch (e) {
     store.docStatus = "";
@@ -2417,6 +2445,7 @@ export async function importDocxToDraft(): Promise<void> {
   if (!d) return;
   const p = await dialogs.pickDocx();
   if (!p) return;
+  store.importNotice = "";
   try {
     if (store.systemFonts.length === 0) {
       await initSystemFonts();

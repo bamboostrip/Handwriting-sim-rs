@@ -8,6 +8,7 @@
 //! 原 Slint 版 main.rs 中 collect_params 的段落/文本分支逻辑由前端实现
 //! （编辑器状态归前端所有）：单段且无格式 → 只填 `text`；否则填 `paragraphs`。
 
+use handwrite_sim::core::docx_io::DocxMathReport;
 use handwrite_sim::core::models::{
     self, Align, HandwritingParams, HandwritingRole, MiswriteMode, Paragraph, StrikeoutStyle,
     TextRegion, TextRun, TextRunStyle,
@@ -55,6 +56,9 @@ impl From<&TextRunStyle> for UiTextRunStyle {
 pub struct DocxImportOutput {
     pub paragraphs: Vec<UiParagraph>,
     pub doc_font_family: Option<String>,
+    /// Word 公式（OMML）导入报告；旧前端不读也无妨。
+    #[serde(default)]
+    pub math_report: DocxMathReport,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -62,6 +66,9 @@ pub struct DocxImportOutput {
 pub struct DocumentImportResult {
     pub pages: Vec<String>,
     pub regions: Vec<UiRegion>,
+    /// docx 底图导入时统计到的 OMML 公式数（0 = 没有或 PDF 输入）。
+    #[serde(default)]
+    pub omml_count: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -1031,6 +1038,7 @@ mod tests {
         let res = DocumentImportResult {
             pages: vec!["page1.png".into(), "page2.png".into()],
             regions: vec![ui_region],
+            omml_count: 0,
         };
         assert_eq!(res.pages.len(), 2);
         assert_eq!(res.regions.len(), 1);

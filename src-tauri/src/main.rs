@@ -288,7 +288,7 @@ fn measure_regions(
 /// async（线程池执行）：zip/XML 解析大文档时耗时明显，避免卡 UI。
 #[tauri::command(async)]
 fn import_docx(path: String, font_size: f32) -> Result<params::DocxImportOutput, String> {
-    let paras = docx_io::load_paragraphs(Path::new(path.trim()), font_size)
+    let (paras, math_report) = docx_io::load_paragraphs_with_report(Path::new(path.trim()), font_size)
         .map_err(|e| format!("导入 docx 失败：{e}"))?;
     let doc_font_family = docx_io::detect_doc_font_family(&paras);
     let paragraphs = paras
@@ -298,6 +298,7 @@ fn import_docx(path: String, font_size: f32) -> Result<params::DocxImportOutput,
     Ok(params::DocxImportOutput {
         paragraphs,
         doc_font_family,
+        math_report,
     })
 }
 
@@ -313,8 +314,18 @@ fn import_document(
     let _import_guard = IMPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let out_dir = doc_cache_dir(&app)?;
     let extract = extract_regions.unwrap_or(true);
+    let doc_path = Path::new(path.trim());
+    // 底图导入只提示不转换：公式仍以印刷体留在页面上。
+    let omml_count = if doc_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+    {
+        docx_io::count_omml_formulas(doc_path).unwrap_or(0)
+    } else {
+        0
+    };
     let (pages, regions) = doc_render::document_to_page_images_opt(
-        Path::new(path.trim()),
+        doc_path,
         &out_dir,
         200,
         extract,
@@ -325,6 +336,7 @@ fn import_document(
     Ok(params::DocumentImportResult {
         pages: page_strings,
         regions: ui_regions,
+        omml_count,
     })
 }
 

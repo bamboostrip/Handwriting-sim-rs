@@ -11,6 +11,7 @@ pub mod layout;
 pub mod math_render;
 pub mod math_scan;
 pub mod models;
+pub(crate) mod omml;
 pub mod perturb;
 pub mod presets;
 pub mod shapes;

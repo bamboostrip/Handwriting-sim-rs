@@ -240,7 +240,8 @@ function restartOnboarding(): void {
                 <div class="section-title">4. Word 里怎么写</div>
                 <div class="guide-text">
                   公式源码直接写在段落文字里（如 <code>$E=mc^2$</code>），导入 docx 后自动识别；高亮标签 <code>&#123;&#123;…&#125;&#125;</code> 照常可用。
-                  Word 自带的公式编辑器（OMML）本期不识别，会被当普通文字压平。
+                  Word / WPS 公式编辑器写出的公式（OMML）在「导入 docx」时会自动转成 LaTeX 手写公式；
+                  MathType / 图片 / OLE 公式无法识别，会提示改用「导入文档底图」保留印刷体。
                 </div>
               </div>
             </div>

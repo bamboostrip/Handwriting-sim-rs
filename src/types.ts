@@ -15,14 +15,33 @@ export interface UiTextRun {
   style?: UiTextRunStyle;
 }
 
+/** Word 公式（OMML）导入报告（对应 crate 的 DocxMathReport）。 */
+export interface DocxMathReport {
+  /** 识别到的 OMML 公式数 */
+  equations: number;
+  /** 成功转换且无未知结构 */
+  converted: number;
+  /** 有未知结构但给出了尽力结果 */
+  degraded: number;
+  /** 无法转换、已插入 [公式] 占位 */
+  placeholder: number;
+  /** OLE 对象数（MathType 等） */
+  oleObjects: number;
+  /** 未识别结构样本（最多 5 条） */
+  unknown: string[];
+}
+
 export interface DocxImportOutput {
   paragraphs: UiParagraph[];
   docFontFamily?: string | null;
+  mathReport?: DocxMathReport;
 }
 
 export interface DocumentImportResult {
   pages: string[];
   regions: UiRegion[];
+  /** docx 底图导入时统计到的 OMML 公式数 */
+  ommlCount?: number;
 }
 
 export interface UiParagraph {
