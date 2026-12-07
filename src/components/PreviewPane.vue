@@ -34,6 +34,7 @@ import type { VNodeChild } from "vue";
 import { NButton, NSelect, NSwitch, NTooltip } from "naive-ui";
 import QuickStart from "./QuickStart.vue";
 import ErrorBanner from "./ErrorBanner.vue";
+import MathWarningsBanner from "./MathWarningsBanner.vue";
 import {
   MAX_ABS_SCALE,
   clampView,
@@ -1228,6 +1229,7 @@ function pxStyle(r: { x: number; y: number; w: number; h: number }) {
 
 <template>
   <div class="preview-col">
+    <MathWarningsBanner />
     <ErrorBanner />
     <div
       ref="boxEl"

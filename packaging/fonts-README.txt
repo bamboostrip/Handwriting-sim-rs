@@ -14,3 +14,18 @@ fonts/ 目录说明
 
 预设中引用的字体路径（如 fonts/云烟体.ttf）为占位名称：
 放入对应文件后即可直接使用，也可以改用其他字体（应用内重新选择即可）。
+
+公式兜底字体（内置，无需准备）
+================================
+
+软件内置 20 个 KaTeX 数学字体（SIL Open Font License 1.1），直接编译在程序里，
+不会在本目录生成文件。它们只在公式里"手写字体缺字、又不属于结构性笔画"时出现
+（如 ∂ ⋯ ∘ ℝ），不用于正文。
+
+KaTeX Fonts 版权声明
+--------------------
+Copyright (c) 2013-2020 Khan Academy and other contributors.
+Copyright (c) 2020-2023 The KaTeX contributors.
+Licensed under the SIL Open Font License, Version 1.1.
+完整许可全文见上游仓库：https://github.com/KaTeX/KaTeX/blob/main/fonts/OFL.txt
+（本软件以 OFL 1.1 条款内嵌分发这些字体，未修改字体文件本身。）

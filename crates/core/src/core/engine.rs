@@ -14,7 +14,11 @@ use rand::{rngs::StdRng, SeedableRng};
 
 use crate::core::font::FontFace;
 use crate::core::layout;
-use crate::core::models::{Align, HandwritingParams, ParamsError, Paragraph, TextRegion};
+use crate::core::math_render::MathFonts;
+use crate::core::math_scan;
+use crate::core::models::{
+    Align, HandwritingParams, ParamsError, Paragraph, RenderDiagnostics, TextRegion,
+};
 use crate::core::perturb;
 use crate::core::shapes;
 
@@ -536,6 +540,132 @@ impl DefaultEngine {
     /// 每区域独立排版随机源：由主 seed 派生的确定性字符串种子
     /// （对齐 Python 版 `random.Random(f"{seed}|region{index}")` 的派生方式，
     /// 经哈希映射到 u64；相同 seed 下预览与导出完全一致）。
+    /// 区域排版：返回 `rw × (rh*4)` 的墨迹掩码（调用方按需裁剪到盒高）。
+    ///
+    /// 画布给足 4 倍盒高，避免"最后一行放不下被分到下一页"而被整行丢弃；
+    /// 同一份实现同时服务渲染（裁到 `rh`）与区域自动撑高（扫描墨迹末行）。
+    #[allow(clippy::too_many_arguments)]
+    fn region_mask(
+        region: &TextRegion,
+        rp: &HandwritingParams,
+        font_r: &FontFace,
+        font_map: &std::collections::HashMap<String, Arc<FontFace>>,
+        rng: &mut StdRng,
+        rw: usize,
+        rh: usize,
+        math: Option<&mut layout::MathCtx<'_>>,
+    ) -> Vec<bool> {
+        let canvas_h = rh.saturating_mul(4).max(1);
+        let resolver = |p: &str| font_map.get(p).map(|f| f.as_ref());
+        if !rp.paragraphs.is_empty() {
+            layout::layout_paragraphs_styled_with_math(
+                rp,
+                font_r,
+                Some(&resolver),
+                rng,
+                &rp.paragraphs,
+                rw,
+                canvas_h,
+                math,
+            )
+            .into_iter()
+            .next()
+            .map(|p| p.to_combined_mask(rw, canvas_h))
+            .unwrap_or_else(|| vec![false; rw * canvas_h])
+        } else if math.is_some() && math_scan::contains_math(&region.text) {
+            // 含公式的纯文本转段落路径（与正文同一条规则）
+            let paragraphs: Vec<Paragraph> = region
+                .text
+                .split('\n')
+                .map(|line| Paragraph {
+                    text: line.to_string(),
+                    first_line_indent: 0.0,
+                    ..Default::default()
+                })
+                .collect();
+            layout::layout_paragraphs_styled_with_math(
+                rp,
+                font_r,
+                Some(&resolver),
+                rng,
+                &paragraphs,
+                rw,
+                canvas_h,
+                math,
+            )
+            .into_iter()
+            .next()
+            .map(|p| p.to_combined_mask(rw, canvas_h))
+            .unwrap_or_else(|| vec![false; rw * canvas_h])
+        } else {
+            layout::layout_text(rp, font_r, rng, &region.text, 0, rw, canvas_h, true).mask
+        }
+    }
+
+    /// 每个**含公式**区域"内容实际需要的高度"（像素，区域自身坐标系）。
+    ///
+    /// 编辑器在公式确认后调用：返回值大于当前区域高就把区域撑高（上限由前端按页面高截断）。
+    /// 不含公式的区域不返回（普通排版不需要自动撑高）。
+    pub fn measure_region_heights(
+        &self,
+        params: &HandwritingParams,
+    ) -> Result<Vec<(usize, f32)>, EngineError> {
+        let mut out = Vec::new();
+        if !params.math_enabled {
+            return Ok(out);
+        }
+        let font_map = DefaultEngine::preload_fonts(params)?;
+        let default_font = match font_map.get(&params.font_path) {
+            Some(f) => f.clone(),
+            None => Arc::new(
+                FontFace::load(Path::new(&params.font_path), params.font_size)
+                    .map_err(EngineError::Font)?,
+            ),
+        };
+        let fonts = MathFonts::global();
+        for (index, region) in params.regions.iter().enumerate() {
+            let has_math = math_scan::contains_math(&region.text)
+                || region.paragraphs.iter().any(|p| {
+                    math_scan::contains_math(&p.text)
+                        || p.runs.iter().any(|r| math_scan::contains_math(&r.text))
+                });
+            if !has_math {
+                continue;
+            }
+            let rp = DefaultEngine::region_local_params(params, region);
+            let font_r = font_map
+                .get(&rp.font_path)
+                .cloned()
+                .unwrap_or_else(|| default_font.clone());
+            let (rw, rh) = (region.w.max(1) as usize, region.h.max(1) as usize);
+            let mut rng = StdRng::seed_from_u64(DefaultEngine::region_seed(self.seed, index));
+            let mut ctx = layout::MathCtx {
+                fonts,
+                diag: Vec::new(),
+                seed: self.seed ^ 0x51ED_270B_9C4A_1F3D,
+                region: Some(index),
+                para: 0,
+            };
+            let mask = Self::region_mask(
+                region,
+                &rp,
+                &font_r,
+                &font_map,
+                &mut rng,
+                rw,
+                rh,
+                Some(&mut ctx),
+            );
+            let canvas_h = rh.saturating_mul(4).max(1);
+            let last_ink = (0..canvas_h)
+                .rev()
+                .find(|&y| mask[y * rw..(y + 1) * rw].iter().any(|&b| b));
+            let needed = last_ink.map(|y| y as f32 + 1.0).unwrap_or(rh as f32);
+            out.push((index, needed.max(rh as f32)));
+        }
+        Ok(out)
+    }
+
     fn region_seed(seed: u64, index: usize) -> u64 {
         use std::hash::{Hash, Hasher};
         let text = format!("{seed}|region{index}");
@@ -638,10 +768,11 @@ impl DefaultEngine {
         rng: &mut StdRng,
         width: usize,
         height: usize,
+        math: Option<&mut layout::MathCtx<'_>>,
     ) -> (Vec<layout::StyledPage>, bool) {
+        let resolver = |p: &str| font_map.and_then(|m| m.get(p)).map(|f| f.as_ref());
         if !params.paragraphs.is_empty() {
-            let resolver = |p: &str| font_map.and_then(|m| m.get(p)).map(|f| f.as_ref());
-            let pages = layout::layout_paragraphs_styled(
+            let pages = layout::layout_paragraphs_styled_with_math(
                 params,
                 font,
                 Some(&resolver),
@@ -649,6 +780,7 @@ impl DefaultEngine {
                 &params.paragraphs,
                 width,
                 height,
+                math,
             );
             return (pages, false);
         }
@@ -656,6 +788,35 @@ impl DefaultEngine {
         if params.text.trim().is_empty() {
             return (Vec::new(), false);
         }
+
+        // 含公式的纯文本 → 转段落路径（§5.6 第 8、10 点）：
+        // 公式是行内盒子，纯文本路径的 LayoutResult 承载不了行高补偿。
+        if math.is_some() && math_scan::contains_math(&params.text) {
+            let paragraphs: Vec<Paragraph> = params
+                .text
+                .split('\n')
+                .map(|line| Paragraph {
+                    text: line.to_string(),
+                    ..Default::default()
+                })
+                .collect();
+            let pages = layout::layout_paragraphs_styled_with_math(
+                params,
+                font,
+                Some(&resolver),
+                rng,
+                &paragraphs,
+                width,
+                height,
+                math,
+            );
+            // `stalled` 语义迁移：文本非空但一页都没排出墨迹 = 文本区过小
+            let has_ink = pages
+                .iter()
+                .any(|p| p.layers.iter().any(|l| l.mask.iter().any(|&b| b)));
+            return (pages, !has_ink);
+        }
+
         let mut pages = Vec::new();
         let total_chars = params.text.chars().count();
         let mut start = 0usize;
@@ -713,9 +874,14 @@ fn generate_pages_with(
     seed: u64,
     first_background: RgbImage,
     page_background: &dyn Fn(usize) -> Result<RgbImage, EngineError>,
+    diag: &mut RenderDiagnostics,
 ) -> Result<Vec<RgbaImage>, EngineError> {
     let width = first_background.width() as usize;
     let height = first_background.height() as usize;
+
+    // 公式上下文：`math_enabled = false` 时给 None，整条流水线退回原路径。
+    let math_fonts = MathFonts::global();
+    let math_seed = seed ^ 0x9E37_79B9_7F4A_7C15;
 
     // 纯图形/纯背景文档不需要字体：此时不要预加载（否则一个失效的 font_path
     // 会让「只画符号」的文档报 Font 错误，与「图形不依赖字体」的设计矛盾）。
@@ -727,12 +893,28 @@ fn generate_pages_with(
 
     // ---- 主文字逐页掩码（无文字时为空 → 纯背景路径） ----
     let main_rng = &mut StdRng::seed_from_u64(seed);
+    let mut main_math = params.math_enabled.then(|| layout::MathCtx {
+        fonts: math_fonts,
+        diag: Vec::new(),
+        seed: math_seed,
+        region: None,
+        para: 0,
+    });
     let (main_pages, stalled) = match font {
-        Some(f) => {
-            DefaultEngine::main_page_masks(params, f, Some(&font_map), main_rng, width, height)
-        }
+        Some(f) => DefaultEngine::main_page_masks(
+            params,
+            f,
+            Some(&font_map),
+            main_rng,
+            width,
+            height,
+            main_math.as_mut(),
+        ),
         None => (Vec::new(), false),
     };
+    if let Some(ctx) = main_math {
+        diag.math.extend(ctx.diag);
+    }
     if stalled {
         return Err(EngineError::TextAreaTooSmall);
     }
@@ -757,41 +939,28 @@ fn generate_pages_with(
             )
         };
         let rrand = &mut StdRng::seed_from_u64(DefaultEngine::region_seed(seed, index));
-        // 区域排版：仅排版在所属单页内（超出框选区域的内容直接截断不跨页延伸）。
-        // 排版画布高度给足 4 倍盒高，避免"最后一行放不下被分到下一页"而被
-        // next() 整行丢弃——越界墨迹最终仍由 to_combined_mask 裁剪到盒高。
-        let mask: Vec<bool> = if !rp.paragraphs.is_empty() {
-            let resolver = |p: &str| font_map.get(p).map(|f| f.as_ref());
-            layout::layout_paragraphs_styled(
-                &rp,
-                &font_r,
-                Some(&resolver),
-                rrand,
-                &rp.paragraphs,
-                rw,
-                rh.saturating_mul(4),
-            )
-            .into_iter()
-            .next()
-            .map(|p| p.to_combined_mask(rw, rh))
-            .unwrap_or_else(|| vec![false; rw * rh])
-        } else {
-            // 纯文本路径同样给足 4 倍盒高（与段落路径一致），避免换行后的
-            // 行因"放不下"被整行丢弃；超出盒高的墨迹由 truncate 裁剪回盒内
-            let result = layout::layout_text(
-                &rp,
-                &font_r,
-                rrand,
-                &region.text,
-                0,
-                rw,
-                rh.saturating_mul(4),
-                true,
-            );
-            let mut mask = result.mask;
-            mask.truncate(rw * rh);
-            mask
-        };
+        let mut region_math = params.math_enabled.then(|| layout::MathCtx {
+            fonts: math_fonts,
+            diag: Vec::new(),
+            seed: math_seed ^ (index as u64 + 1).wrapping_mul(0x2545_F491_4F6C_DD1D),
+            region: Some(index),
+            para: 0,
+        });
+        // 区域排版（画布给足 4 倍盒高，越界墨迹最终裁回盒内）。
+        let mut mask = DefaultEngine::region_mask(
+            region,
+            &rp,
+            &font_r,
+            &font_map,
+            rrand,
+            rw,
+            rh,
+            region_math.as_mut(),
+        );
+        mask.truncate(rw * rh);
+        if let Some(ctx) = region_math {
+            diag.math.extend(ctx.diag);
+        }
         entries.push(RegionEntry {
             local_params: rp,
             ox,
@@ -931,17 +1100,12 @@ fn generate_pages_with(
 }
 
 
-impl Engine for DefaultEngine {
-    fn render_preview(&self, params: &HandwritingParams) -> Result<RgbaImage, EngineError> {
-        params.validate_with(false)?;
-        let pages = preview_pages_impl(self.seed, params)?;
-        pages
-            .into_iter()
-            .next()
-            .ok_or_else(|| EngineError::Image("未生成任何页面".into()))
-    }
-
-    fn render_pages(&self, params: &HandwritingParams) -> Result<Vec<RgbaImage>, EngineError> {
+impl DefaultEngine {
+    /// 带诊断的全分辨率渲染（导出用；`diagnostics.math` 是解析失败的公式列表）。
+    pub fn render_pages_with_diag(
+        &self,
+        params: &HandwritingParams,
+    ) -> Result<(Vec<RgbaImage>, RenderDiagnostics), EngineError> {
         let t0 = std::time::Instant::now();
         params.validate_with(false)?;
         let has_content = has_renderable_content(params);
@@ -962,9 +1126,32 @@ impl Engine for DefaultEngine {
             let img = Self::load_background(&path)?;
             Ok(Self::resize_to_size(img, first_w, first_h))
         };
-        let pages = generate_pages_with(params, font.as_ref(), self.seed, background, &page_background)?;
+        let mut diag = RenderDiagnostics::default();
+        let pages = generate_pages_with(
+            params,
+            font.as_ref(),
+            self.seed,
+            background,
+            &page_background,
+            &mut diag,
+        )?;
         dbg_log(&format!("全部 {} 页渲染完成", pages.len()), t0.elapsed().as_millis());
-        Ok(pages)
+        Ok((pages, diag))
+    }
+}
+
+impl Engine for DefaultEngine {
+    fn render_preview(&self, params: &HandwritingParams) -> Result<RgbaImage, EngineError> {
+        params.validate_with(false)?;
+        let pages = preview_pages_impl(self.seed, params)?;
+        pages
+            .into_iter()
+            .next()
+            .ok_or_else(|| EngineError::Image("未生成任何页面".into()))
+    }
+
+    fn render_pages(&self, params: &HandwritingParams) -> Result<Vec<RgbaImage>, EngineError> {
+        self.render_pages_with_diag(params).map(|(pages, _)| pages)
     }
 
     fn save_all(&self, params: &HandwritingParams, out_dir: &Path) -> Result<Vec<PathBuf>, EngineError> {
@@ -1038,6 +1225,14 @@ fn load_font_if_needed(
 
 /// 预览全页实现：降采样背景 + 等比缩放参数后走统一生成器。
 fn preview_pages_impl(seed: u64, params: &HandwritingParams) -> Result<Vec<RgbaImage>, EngineError> {
+    preview_pages_impl_with_diag(seed, params).map(|(pages, _)| pages)
+}
+
+/// 预览渲染 + 公式诊断（预览与导出共用同一段编排）。
+fn preview_pages_impl_with_diag(
+    seed: u64,
+    params: &HandwritingParams,
+) -> Result<(Vec<RgbaImage>, RenderDiagnostics), EngineError> {
     let t0 = std::time::Instant::now();
     params.validate_with(false)?;
     dbg_log(
@@ -1066,9 +1261,10 @@ fn preview_pages_impl(seed: u64, params: &HandwritingParams) -> Result<Vec<RgbaI
         let img = DefaultEngine::load_background(&path)?;
         Ok(DefaultEngine::resize_to_size(img, first_w, first_h))
     };
-    let pages = generate_pages_with(&scaled, font.as_ref(), seed, background, &page_background)?;
+    let mut diag = RenderDiagnostics::default();
+    let pages = generate_pages_with(&scaled, font.as_ref(), seed, background, &page_background, &mut diag)?;
     dbg_log(&format!("预览渲染完成（共 {} 页）", pages.len()), t0.elapsed().as_millis());
-    Ok(pages)
+    Ok((pages, diag))
 }
 
 /// 把 RGB 缓冲包装为 RGBA 图像（前景不透明）。
@@ -1097,6 +1293,14 @@ pub fn render_all_pages_preview(
     seed: u64,
 ) -> Result<Vec<RgbaImage>, EngineError> {
     preview_pages_impl(seed, params)
+}
+
+/// 便捷入口：预览全部页 + 公式诊断（Tauri 的 `render_preview` 命令用）。
+pub fn render_all_pages_preview_with_diag(
+    params: &HandwritingParams,
+    seed: u64,
+) -> Result<(Vec<RgbaImage>, RenderDiagnostics), EngineError> {
+    preview_pages_impl_with_diag(seed, params)
 }
 
 /// 便捷入口：导出 PDF（位图层方案，300 DPI）。
@@ -2338,6 +2542,165 @@ mod tests {
         assert_eq!(local_params.font_size, 26.0);
         assert_eq!(local_params.word_spacing, 5.0);
         assert_eq!(local_params.line_spacing, 30.0);
+    }
+
+    // ---- 公式（LaTeX）----
+
+    fn math_test_bg(dir: &tempfile::TempDir) -> PathBuf {
+        let bg = dir.path().join("bg.png");
+        image::RgbImage::from_pixel(600, 400, image::Rgb([255, 255, 255]))
+            .save(&bg)
+            .unwrap();
+        bg
+    }
+
+    /// 正文里的公式：能排出墨迹；写错的公式只产生诊断，不影响整页渲染。
+    #[test]
+    fn math_text_renders_and_reports_diagnostics() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = math_test_bg(&dir);
+        let mut params = make_params(&font, &bg);
+        params.text = r"已知 $a^2+b^2=c^2$，写错一个 $\frac{a}$ 结束。".into();
+        let (pages, diag) = DefaultEngine::new(7).render_pages_with_diag(&params).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(
+            pages[0].pixels().any(|p| p.0[0] < 200),
+            "公式应产生墨迹"
+        );
+        assert_eq!(diag.math.len(), 1, "只有一处公式写错");
+        assert!(diag.math[0].message.contains("花括号"), "{}", diag.math[0].message);
+        assert!(diag.math[0].src.contains("frac"));
+    }
+
+    /// 关掉公式开关：`$` 是普通字符，不产生诊断，渲染照常。
+    #[test]
+    fn math_disabled_keeps_dollars_as_text() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = math_test_bg(&dir);
+        let mut params = make_params(&font, &bg);
+        params.text = r"成本 $a^2+b^2$ 元".into();
+        params.math_enabled = false;
+        let (pages, diag) = DefaultEngine::new(7).render_pages_with_diag(&params).unwrap();
+        assert!(!pages.is_empty());
+        assert!(diag.math.is_empty(), "开关关闭时不应识别公式");
+    }
+
+    /// 文字区域里的公式：区域内出现墨迹（区域走的是单页裁剪路径）。
+    #[test]
+    fn region_formula_renders_inside_box() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = math_test_bg(&dir);
+        let mut params = make_params(&font, &bg);
+        params.text = String::new();
+        params.regions = vec![TextRegion {
+            x: 40,
+            y: 40,
+            w: 500,
+            h: 200,
+            text: r"区域公式：$\frac{a}{b} + \sqrt{x}$".into(),
+            ..Default::default()
+        }];
+        let (pages, diag) = DefaultEngine::new(7).render_pages_with_diag(&params).unwrap();
+        assert!(diag.math.is_empty(), "{:?}", diag.math);
+        let page = &pages[0];
+        let ink = page
+            .pixels()
+            .filter(|p| p.0[0] < 200)
+            .count();
+        assert!(ink > 50, "区域内应排出公式墨迹，实际 {ink} 像素");
+    }
+
+    /// 含公式时：导出（save_all）与内存渲染逐像素一致（PNG / PDF 与预览同源的保证）。
+    #[test]
+    fn math_export_matches_render() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = math_test_bg(&dir);
+        let mut params = make_params(&font, &bg);
+        params.text = r"求根公式 $x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}$ 结束。".into();
+        let pages = DefaultEngine::new(42).render_pages(&params).unwrap();
+        let out = dir.path().join("out");
+        let files = DefaultEngine::new(42).save_all(&params, &out).unwrap();
+        assert_eq!(files.len(), pages.len());
+        for (path, page) in files.iter().zip(pages.iter()) {
+            let saved = image::open(path).unwrap().to_rgba8();
+            assert_eq!(saved.as_raw(), page.as_raw());
+        }
+    }
+
+    /// 含公式的区域：测量出的所需高度应大于被公式撑破的原盒高。
+    #[test]
+    fn measure_regions_reports_formula_height() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = math_test_bg(&dir);
+        let mut params = make_params(&font, &bg);
+        params.text = String::new();
+        params.regions = vec![
+            TextRegion {
+                x: 40,
+                y: 40,
+                w: 500,
+                h: 40,
+                text: r"区域公式：$\frac{a}{b} + \sqrt{x^2+y^2}$".into(),
+                ..Default::default()
+            },
+            TextRegion {
+                x: 40,
+                y: 200,
+                w: 500,
+                h: 60,
+                text: "普通文字区域，不需要撑高。".into(),
+                ..Default::default()
+            },
+        ];
+        let list = DefaultEngine::new(7).measure_region_heights(&params).unwrap();
+        assert_eq!(list.len(), 1, "只有含公式的区域需要测量：{list:?}");
+        assert_eq!(list[0].0, 0);
+        assert!(list[0].1 > 40.0, "分式应把区域撑高：{}", list[0].1);
+
+        // 关掉公式识别后不再测量（也不需要撑高）
+        params.math_enabled = false;
+        assert!(DefaultEngine::new(7)
+            .measure_region_heights(&params)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// 公式不消耗排版随机数：同一 seed 两次渲染结果完全一致。
+    #[test]
+    fn math_render_is_deterministic() {        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = math_test_bg(&dir);
+        let mut params = make_params(&font, &bg);
+        params.text = r"$x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}$ 与文字".into();
+        let a = DefaultEngine::new(99).render_pages(&params).unwrap();
+        let b = DefaultEngine::new(99).render_pages(&params).unwrap();
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert_eq!(x.as_raw(), y.as_raw(), "同 seed 两次渲染应完全一致");
+        }
     }
 }
 

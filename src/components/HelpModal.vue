@@ -198,7 +198,56 @@ function restartOnboarding(): void {
           </NScrollbar>
         </NTabPane>
 
-        <!-- Tab 4: 逼真度与排版技巧 -->
+        <!-- Tab 4: 数学公式 -->
+        <NTabPane name="formula" tab="ƒ 数学公式">
+          <NScrollbar style="max-height: 520px" trigger="none">
+            <div class="help-pane">
+              <div class="feature-section">
+                <div class="section-title">1. 怎么写：`$…$` 行内、`$$…$$` 独立</div>
+                <div class="guide-text">
+                  <ul class="guide-list">
+                    <li><strong>行内公式</strong>：<code>$x^2 + y^2 = z^2$</code>，跟着正文一起走，分式用小号。</li>
+                    <li><strong>独立公式</strong>：<code>$$\int_0^1 x^2\,dx = \frac{1}{3}$$</code>，分式全尺寸、∑ ∫ 的上下限在正上 / 正下方。</li>
+                    <li>也认 <code>\(…\)</code> 与 <code>\[…\]</code>；<code>\$</code> 输出普通美元符号；落单的 <code>$</code>、<code>$ x $</code>（紧邻空格）、<code>$5 和 $6</code>（紧跟数字）都按普通文字处理。</li>
+                    <li>正文工具条和文字区域对话框里都有<strong>「ƒ 公式」</strong>按钮：输入 LaTeX 实时看手写预览，点「插入」在光标处写入。</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="feature-section">
+                <div class="section-title">2. 符号从哪来：三层来源</div>
+                <div class="guide-text">
+                  <ul class="guide-list">
+                    <li><strong>手写字体</strong>：字母、数字、公式里的中文（<code>\text{已知}</code>）都用你选的手写体。</li>
+                    <li><strong>手绘笔画</strong>：分数线、根号、括号、∑ ∏ ∫ ∮、箭头、帽子、上下大括号、方框由程序按手绘笔刷现画——不依赖字体，所以大括号、根号不会和内容脱节。</li>
+                    <li><strong>内置数学字体兜底</strong>：手写字体没有的罕见符号（<code>\partial</code>、<code>\cdots</code>、<code>\circ</code>、<code>\mathbb{R}</code>）用随程序内置的 KaTeX 字体补上。</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="feature-section">
+                <div class="section-title">3. 太宽 / 写错怎么办</div>
+                <div class="guide-text">
+                  <ul class="guide-list">
+                    <li><strong>太宽</strong>：先在最外层的 <code>= &lt; &gt; + −</code> 前自动折行（续行对齐到首行关系符右侧），还放不下就整体等比缩小（最小 60%），仍超出会提示拆成几条。</li>
+                    <li><strong>写错</strong>：公式原样显示源码，预览顶部出现「有 N 处公式无法识别」的提示条，点「查看」能看到每处的位置与中文原因；其余内容与 PNG/PDF 导出不受影响。</li>
+                    <li><strong>不想要公式识别</strong>：右栏「③ 版式 → 高级 → 公式」里取消「识别 $…$ 公式」，此时 <code>$</code> 一律按普通字符处理。</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="feature-section">
+                <div class="section-title">4. Word 里怎么写</div>
+                <div class="guide-text">
+                  公式源码直接写在段落文字里（如 <code>$E=mc^2$</code>），导入 docx 后自动识别；高亮标签 <code>&#123;&#123;…&#125;&#125;</code> 照常可用。
+                  Word 自带的公式编辑器（OMML）本期不识别，会被当普通文字压平。
+                </div>
+              </div>
+            </div>
+          </NScrollbar>
+        </NTabPane>
+
+        <!-- Tab 5: 逼真度与排版技巧 -->
         <NTabPane name="tips" tab="💡 真实感调优与错字模拟">
           <NScrollbar style="max-height: 520px" trigger="none">
             <div class="help-pane">

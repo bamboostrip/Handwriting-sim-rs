@@ -41,6 +41,30 @@ impl FontFace {
         Ok(Self { font, size, glyph_cache: Mutex::new(HashMap::new()) })
     }
 
+    /// 从内存字节构造（内置 KaTeX 字体用；`name` 仅用于报错）。
+    ///
+    /// 收 `&'static [u8]`：`ratex_katex_fonts::ttf_bytes` 返回 `Cow<'static, [u8]>`
+    /// 的 `Borrowed` 分支，`FontArc::try_from_slice` 要求数据活到程序结束（零拷贝），
+    /// 不必为 500 KB 的字体再复制一份。
+    pub fn from_bytes(bytes: &'static [u8], size: f32, name: &str) -> Result<Self, String> {
+        let font = FontArc::try_from_slice(bytes).map_err(|e| format!("解析字体 {name} 失败：{e}"))?;
+        Ok(Self { font, size, glyph_cache: Mutex::new(HashMap::new()) })
+    }
+
+    /// 字体是否真的有这个字（显式查字形表；.notdef 或无轮廓都算没有）。
+    ///
+    /// 不能只看 `outline()`：楷体等字体对缺字返回的是 `.notdef` 轮廓
+    /// （`glyph_id == 0` 但 `outline` 是 `Some`），靠它判断会画出豆腐块。
+    pub fn has_glyph(&self, ch: char) -> bool {
+        let id = self.font.glyph_id(ch);
+        id.0 != 0 && self.font.outline(id).is_some()
+    }
+
+    /// 基线到字形底部的距离（正值，与 `ascent` 配对；公式行高自适应要用）。
+    pub fn descent(&self, size: f32) -> f32 {
+        -self.scaled(size).descent()
+    }
+
     /// 字体颜色（用于日志/调试）。
     pub fn size(&self) -> f32 {
         self.size

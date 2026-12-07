@@ -24,7 +24,9 @@ import {
 } from "naive-ui";
 import { api } from "../api";
 import FontPicker from "./FontPicker.vue";
+import FormulaDialog from "./FormulaDialog.vue";
 import RegionTextEditor from "./RegionTextEditor.vue";
+import { captureSelection, insertAtSelection, type SavedSelection } from "../formula";
 import {
   applyFontToTable,
   cancelRegionDialog,
@@ -158,6 +160,19 @@ function setDraftAlign(align: number): void {
   }
 }
 
+// ---- 公式插入 ----
+const formulaOpen = ref(false);
+let savedSelection: SavedSelection = { host: null, range: null };
+
+function openFormula(): void {
+  savedSelection = captureSelection(document.querySelector<HTMLElement>(".rte"));
+  formulaOpen.value = true;
+}
+
+function insertFormula(text: string): void {
+  insertAtSelection(savedSelection, text);
+}
+
 function toggleDraftIndent(): void {
   if (curPara.value) {
     curPara.value.indentEm = (curPara.value.indentEm ?? 0) > 0 ? 0 : 2;
@@ -255,6 +270,9 @@ async function onConfirm(): Promise<void> {
           {{ currentIndent > 0 ? "取消缩进" : "首行缩进" }}
         </NButton>
         <NButton size="tiny" @click="onImportDocxToDraft()">导入 docx</NButton>
+        <NButton size="tiny" type="primary" secondary @mousedown.prevent @click="openFormula()">
+          ƒ 公式
+        </NButton>
       </div>
 
       <div class="hint-line" style="margin: 2px 0 6px">{{ curRowStatus }}</div>
@@ -266,6 +284,12 @@ async function onConfirm(): Promise<void> {
         placeholder="输入该区域内要生成的文字，支持多行；回车分段，上方按钮设置当前行对齐/缩进；留空则放弃该区域"
         @update:paragraphs="onUpdateParagraphs"
         @update:cur-index="curRowIndex = $event"
+      />
+
+      <FormulaDialog
+        :show="formulaOpen"
+        @update:show="formulaOpen = $event"
+        @insert="insertFormula"
       />
 
       <!-- 基础参数：统一「标签列 + 控件列」网格 -->

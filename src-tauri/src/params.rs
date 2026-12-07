@@ -418,6 +418,8 @@ pub struct UiParams {
     /// 边界提示叠加（仅预览，不进导出/PDF）
     pub bounds_visible: bool,
     pub bounds_color: String,
+    /// 是否把 `$…$` / `$$…$$` 识别为公式（缺省视为开启，旧工程文件不带该字段）
+    pub math_enabled: bool,
 }
 
 impl Default for UiParams {
@@ -453,6 +455,7 @@ impl Default for UiParams {
             start_chars: d.start_chars,
             bounds_visible: false,
             bounds_color: "#4ca6a6".into(),
+            math_enabled: d.math_enabled,
         }
     }
 }
@@ -739,6 +742,7 @@ impl UiParams {
             miswrite_strikeout_style: strikeout_style_of(self.miswrite_strikeout_style_index),
             end_chars: self.end_chars.clone(),
             start_chars: self.start_chars.clone(),
+            math_enabled: self.math_enabled,
         })
     }
 
@@ -783,6 +787,7 @@ impl UiParams {
             start_chars: p.start_chars.clone(),
             bounds_visible: false,
             bounds_color: "#4ca6a6".into(),
+            math_enabled: p.math_enabled,
         }
     }
 }

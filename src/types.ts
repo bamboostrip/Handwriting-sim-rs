@@ -157,6 +157,46 @@ export interface UiParams {
   startChars: string;
   boundsVisible: boolean;
   boundsColor: string;
+  /** 是否把 `$…$` / `$$…$$` 识别为公式（缺省 = 开启） */
+  mathEnabled?: boolean;
+}
+
+/** 一处无法识别的公式（render_preview 的 warnings） */
+export interface MathDiagnostic {
+  /** null/缺省 = 正文；数字 = 第 N 个文字区域 */
+  region?: number | null;
+  /** 段落下标 */
+  para: number;
+  /** 公式在段落文本中的字节偏移 */
+  col: number;
+  /** 公式源码（截断到 80 字符） */
+  src: string;
+  /** 中文原因 */
+  message: string;
+}
+
+/** render_preview 返回：预览页 + 公式诊断 */
+export interface RenderPreviewOutput {
+  pages: PngPage[];
+  warnings: MathDiagnostic[];
+}
+
+/** 公式对话框实时预览的入参 */
+export interface FormulaPreviewArgs {
+  /** LaTeX 源码（不含定界符） */
+  src: string;
+  /** true = 独立公式（Display 样式） */
+  display: boolean;
+  fontPath: string;
+  fontSize: number;
+  /** 墨水色 #RRGGBB */
+  fill: string;
+}
+
+/** 区域自动撑高：内容实际需要的高度（区域坐标系 px） */
+export interface RegionMeasure {
+  index: number;
+  neededH: number;
 }
 
 /** render_preview 返回的单页预览 PNG */

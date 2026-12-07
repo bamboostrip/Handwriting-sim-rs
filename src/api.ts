@@ -9,8 +9,11 @@ import type {
   DocxImportOutput,
   DocumentImportResult,
   DownloadProgressPayload,
-  PngPage,
+  FormulaPreviewArgs,
   PresetItem,
+  PngPage,
+  RegionMeasure,
+  RenderPreviewOutput,
   SystemFontItem,
   UiParams,
   UpdateInfo,
@@ -20,7 +23,14 @@ import type {
 export const assetUrl = (path: string): string => convertFileSrc(path);
 
 export const api = {
-  renderPreview: (params: UiParams) => invoke<PngPage[]>("render_preview", { params }),
+  renderPreview: (params: UiParams) =>
+    invoke<RenderPreviewOutput>("render_preview", { params }),
+  /** 公式对话框实时预览：单条 LaTeX → 白底 PNG */
+  renderFormulaPreview: (args: FormulaPreviewArgs) =>
+    invoke<PngPage>("render_formula_preview", { args }),
+  /** 每个含公式区域"内容实际需要的高度" */
+  measureRegions: (params: UiParams) =>
+    invoke<RegionMeasure[]>("measure_regions", { params }),
   exportFiles: (params: UiParams, dir: string) =>
     invoke<string[]>("export_files", { params, dir }),
   exportPdf: (params: UiParams, path: string) =>

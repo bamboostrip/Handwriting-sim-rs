@@ -557,6 +557,53 @@ pub struct HandwritingParams {
     // ---- 排版细节 ----
     pub end_chars: String,
     pub start_chars: String,
+
+    // ---- 公式（LaTeX） ----
+    /// 是否把 `$…$` / `$$…$$` 识别为公式。
+    ///
+    /// 默认开（旧预设 JSON 不写该字段时按 `true` 处理）；关掉后 `$` 一律按普通
+    /// 字符处理，整段走原代码路径——存量文档里成对的 `$` 不会被误判成公式。
+    #[serde(default = "default_true")]
+    pub math_enabled: bool,
+}
+
+/// `#[serde(default)]` 用的默认值：公式识别默认开启。
+fn default_true() -> bool {
+    true
+}
+
+/// 一处无法识别的公式（诊断）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MathDiagnostic {
+    /// None = 正文；Some(i) = 第 i 个文字区域
+    #[serde(default)]
+    pub region: Option<usize>,
+    /// 段落下标（排版阶段还没分页，所以没有页码）
+    #[serde(default)]
+    pub para: usize,
+    /// 公式在段落文本中的字节偏移
+    #[serde(default)]
+    pub col: usize,
+    /// 公式源码（截断到 80 字符）
+    #[serde(default)]
+    pub src: String,
+    /// 中文原因
+    #[serde(default)]
+    pub message: String,
+}
+
+/// 一次渲染的诊断集合。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RenderDiagnostics {
+    /// 解析失败的公式
+    #[serde(default)]
+    pub math: Vec<MathDiagnostic>,
+}
+
+impl RenderDiagnostics {
+    pub fn is_empty(&self) -> bool {
+        self.math.is_empty()
+    }
 }
 
 impl Default for HandwritingParams {
@@ -590,6 +637,7 @@ impl Default for HandwritingParams {
             miswrite_strikeout_style: StrikeoutStyle::Line,
             end_chars: "，。".to_string(),
             start_chars: String::new(),
+            math_enabled: true,
         }
     }
 }

@@ -37,6 +37,16 @@ fast_image_resize = { version = "6", features = ["rayon"] }
 # PDF 底图栅格化（对应 Python 版 pypdfium2）：运行时需 pdfium 动态库
 # （exe 旁 pdfium.dll 或系统 PATH；缺失时导入 PDF 给出明确提示）。
 pdfium-render = "0.9"
+# LaTeX 数学公式排版（MIT，纯 Rust 的 KaTeX 兼容引擎；见
+# docs/superpowers/specs/2026-12-04-latex-formula-design.md）。
+# 五个 crate 必须同版本（同一仓库拆出）；default-features = false 关掉
+# mhchem（\ce 化学式），省掉 fancy-regex 依赖树。
+ratex-types = { version = "0.1.16", default-features = false }
+ratex-font = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
+# KaTeX 字体（SIL OFL 1.1）：仅作公式里手写字体缺字时的兜底，见 §2.2 T3。
+ratex-katex-fonts = "0.1.16"
 
 [dev-dependencies]
 tempfile = "3"

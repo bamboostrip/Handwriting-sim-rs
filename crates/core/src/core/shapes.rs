@@ -333,6 +333,217 @@ pub fn shape_coverage(
     Some((bx, by, bw, bh, local))
 }
 
+/// 一条手绘笔画（页面像素坐标）。公式里的"结构件"（括号、根号、分数线、∑ ∫、
+/// 箭头、帽子、上下大括号）用它描述，交给 [`stroke_coverage`] 光栅化。
+#[derive(Debug, Clone)]
+pub(crate) enum PenStroke {
+    /// 直线（分数线、上横线、竖线）。
+    Line { x1: f32, y1: f32, x2: f32, y2: f32 },
+    /// 三次贝塞尔曲线（圆括号、∫、⋃）。
+    Cubic { p0: [f32; 2], c1: [f32; 2], c2: [f32; 2], p1: [f32; 2] },
+    /// 折线（∑、∏、方括号、根号、⟨ ⟩）。
+    Polyline { pts: Vec<[f32; 2]> },
+    /// 箭头（向量箭头 / 长箭头）；`both` 为双向。
+    Arrow { x1: f32, y1: f32, x2: f32, y2: f32, both: bool },
+    /// 大括号（伸缩花括号 / 上下大括号）。
+    Brace { x: f32, y: f32, w: f32, h: f32, side: BraceSide },
+    /// 圆点（`\dot`、`\ddot`）。
+    Dot { x: f32, y: f32, r: f32 },
+    /// 帽子 / 波浪（`\hat` `\tilde` `\widehat` `\widetilde`）。
+    Squiggle { x: f32, y: f32, w: f32, h: f32, hat: bool },
+    /// 小椭圆圈（`\oint` 的中圈）。
+    Ellipse { x: f32, y: f32, w: f32, h: f32 },
+}
+
+/// 笔画样式。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StrokeStyle {
+    /// 线宽（像素）：公式里 = 0.05 em，下限 1.6 px。
+    pub thickness: f32,
+    /// 几何抖动：手写体 = 图形默认值的 0.4 倍；打印体 = 0。
+    pub jitter: f32,
+    pub seed: u64,
+}
+
+/// 以覆盖率（0..1）画出一组笔画，返回 `(包围盒 x, y, w, h, 覆盖率)`（页面像素坐标）。
+///
+/// 与 [`shape_coverage`] 同一套胶水（局部包围盒 + `Pen` 光栅化），
+/// 只是笔画由 [`PenStroke`] 描述、坐标已是页面像素。公式的结构件走这里。
+pub(crate) fn stroke_coverage(
+    strokes: &[PenStroke],
+    style: &StrokeStyle,
+    page_width: usize,
+    page_height: usize,
+) -> Option<(usize, usize, usize, usize, Vec<f32>)> {
+    if strokes.is_empty() || page_width == 0 || page_height == 0 {
+        return None;
+    }
+    let thickness = style.thickness.clamp(0.8, MAX_PEN_THICKNESS);
+    let jitter = style.jitter.clamp(0.0, MAX_PEN_JITTER);
+    let (mut min_x, mut max_x, mut min_y, mut max_y) =
+        (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    let mut grow = |x: f32, y: f32| {
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+    };
+    for stroke in strokes {
+        match stroke {
+            PenStroke::Line { x1, y1, x2, y2 }
+            | PenStroke::Arrow { x1, y1, x2, y2, .. } => {
+                grow(*x1, *y1);
+                grow(*x2, *y2);
+            }
+            PenStroke::Cubic { p0, c1, c2, p1 } => {
+                for p in [p0, c1, c2, p1] {
+                    grow(p[0], p[1]);
+                }
+            }
+            PenStroke::Polyline { pts } => {
+                for p in pts {
+                    grow(p[0], p[1]);
+                }
+            }
+            PenStroke::Brace { x, y, w, h, .. } => {
+                grow(*x, *y);
+                grow(x + w, y + h);
+            }
+            PenStroke::Dot { x, y, r } => {
+                grow(x - r, y - r);
+                grow(x + r, y + r);
+            }
+            PenStroke::Squiggle { x, y, w, h, .. } => {
+                grow(*x, *y);
+                grow(x + w, y + h);
+            }
+            PenStroke::Ellipse { x, y, w, h } => {
+                grow(*x, *y);
+                grow(x + w, y + h);
+            }
+        }
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || max_x < min_x || max_y < min_y {
+        return None;
+    }
+    // 外扩要覆盖线宽、抖动、箭头头部（约 5 倍线宽）与抗锯齿羽化
+    let margin = thickness * 7.0 + jitter * 3.0 + 8.0;
+    let x0f = (min_x - margin).floor().max(0.0);
+    let y0f = (min_y - margin).floor().max(0.0);
+    let x1f = (max_x + margin).ceil().min(page_width as f32);
+    let y1f = (max_y + margin).ceil().min(page_height as f32);
+    if x1f <= x0f || y1f <= y0f {
+        return None;
+    }
+    let (bx, by) = (x0f as usize, y0f as usize);
+    let (bw, bh) = (x1f as usize - bx, y1f as usize - by);
+    if bw == 0 || bh == 0 {
+        return None;
+    }
+
+    let mut local = vec![0.0f32; bw * bh];
+    let mut rng = StdRng::seed_from_u64(style.seed);
+    let phase = rng.random_range(0.0..TAU);
+    let ink = jitter > f32::EPSILON;
+    let mut pen = Pen {
+        cov: &mut local,
+        width: bw,
+        height: bh,
+        rng,
+        thickness,
+        phase,
+        // 结构件不做整笔旋转/平移：抖动只走顶点噪声，避免细笔画被转出偏移
+        rot: 0.0,
+        tx: 0.0,
+        ty: 0.0,
+        cx: bw as f32 * 0.5,
+        cy: bh as f32 * 0.5,
+        seed: (style.seed as u32) ^ ((style.seed >> 32) as u32),
+        ink,
+    };
+    let amp = jitter;
+    let (ox, oy) = (bx as f32, by as f32);
+    let sh = |p: [f32; 2]| (p[0] - ox, p[1] - oy);
+    for stroke in strokes {
+        match stroke {
+            PenStroke::Line { x1, y1, x2, y2 } => {
+                pen.sketch_line((x1 - ox, y1 - oy), (x2 - ox, y2 - oy), amp);
+            }
+            PenStroke::Cubic { p0, c1, c2, p1 } => {
+                pen.cubic(
+                    sh(*p0),
+                    sh(*c1),
+                    sh(*c2),
+                    sh(*p1),
+                    thickness,
+                    amp,
+                    0.22,
+                    0.0,
+                    1.0,
+                );
+            }
+            PenStroke::Polyline { pts } => {
+                let shifted: Vec<(f32, f32)> = pts.iter().map(|p| sh(*p)).collect();
+                pen.sketch(&shifted, false, amp);
+            }
+            PenStroke::Arrow { x1, y1, x2, y2, both } => {
+                draw_arrow(&mut pen, (x1 - ox, y1 - oy), (x2 - ox, y2 - oy), amp);
+                if *both {
+                    draw_arrow(&mut pen, (x2 - ox, y2 - oy), (x1 - ox, y1 - oy), amp);
+                }
+            }
+            PenStroke::Brace { x, y, w, h, side } => {
+                pen.brace(x - ox, y - oy, *w, *h, *side, amp);
+            }
+            PenStroke::Dot { x, y, r } => {
+                let (cx, cy, rr) = (x - ox, y - oy, r.max(0.6));
+                pen.ellipse(cx - rr, cy - rr, rr * 2.0, rr * 2.0, true, amp * 0.3);
+            }
+            PenStroke::Squiggle { x, y, w, h, hat } => {
+                let (x, y, w, h) = (x - ox, y - oy, *w, *h);
+                if *hat {
+                    pen.sketch(
+                        &[(x, y + h), (x + w * 0.5, y), (x + w, y + h)],
+                        false,
+                        amp,
+                    );
+                } else {
+                    // 波浪：两段反向三次贝塞尔，接缝在同一高度
+                    let half = w * 0.5;
+                    pen.cubic(
+                        (x, y + h * 0.5),
+                        (x + half * 0.3, y - h * 0.3),
+                        (x + half * 0.7, y + h * 1.3),
+                        (x + half, y + h * 0.5),
+                        thickness,
+                        amp,
+                        0.2,
+                        0.0,
+                        0.5,
+                    );
+                    pen.cubic(
+                        (x + half, y + h * 0.5),
+                        (x + half + half * 0.3, y - h * 0.3),
+                        (x + half + half * 0.7, y + h * 1.3),
+                        (x + w, y + h * 0.5),
+                        thickness,
+                        amp,
+                        0.2,
+                        0.5,
+                        1.0,
+                    );
+                }
+            }
+            PenStroke::Ellipse { x, y, w, h } => {
+                pen.ellipse(x - ox, y - oy, *w, *h, false, amp * 0.6);
+            }
+        }
+    }
+    Some((bx, by, bw, bh, local))
+}
+
 /// 计算图形在页面内的**局部掩码包围盒**（用于逐图形合成时只在自身区域内分配掩码）。
 ///
 /// 返回 `(x, y, w, h)`（页面像素，已钳制到页面内）；图形完全在页面外、退化尺寸
@@ -1280,6 +1491,53 @@ mod tests {
 
     fn lit(mask: &[bool]) -> usize {
         mask.iter().filter(|&&b| b).count()
+    }
+
+    /// 结构件：一条闭合折线（方括号形状）的四条边都要有墨。
+    #[test]
+    fn stroke_polyline_covers_all_segments() {
+        let strokes = vec![PenStroke::Polyline {
+            pts: vec![[10.0, 10.0], [40.0, 10.0], [40.0, 60.0], [10.0, 60.0]],
+        }];
+        let style = StrokeStyle {
+            thickness: 3.0,
+            jitter: 0.0,
+            seed: 7,
+        };
+        let (bx, by, bw, bh, cov) = stroke_coverage(&strokes, &style, 100, 100).expect("coverage");
+        if std::env::var("STROKE_DEBUG").is_ok() {
+            println!("box {bx} {by} {bw} {bh}");
+            for y in 0..bh {
+                let row: String = (0..bw)
+                    .map(|x| if cov[y * bw + x] > 0.35 { '#' } else { '.' })
+                    .collect();
+                println!("{row}");
+            }
+        }
+        let get = |x: usize, y: usize| cov[(y - by) * bw + (x - bx)] > 0.35;
+        // 三条边各取中点（开折线：上 → 右 → 下）
+        assert!(get(25, 10), "上边");
+        assert!(get(25, 60), "下边");
+        assert!(get(40, 35), "右边");
+    }
+
+    /// 结构件：纯水平线（分数线）不能因为高度为 0 被判成退化图形。
+    #[test]
+    fn stroke_horizontal_line_is_not_degenerate() {
+        let strokes = vec![PenStroke::Line {
+            x1: 10.0,
+            y1: 40.0,
+            x2: 90.0,
+            y2: 40.0,
+        }];
+        let style = StrokeStyle {
+            thickness: 2.0,
+            jitter: 0.0,
+            seed: 3,
+        };
+        let (bx, by, bw, _bh, cov) = stroke_coverage(&strokes, &style, 120, 80).expect("coverage");
+        assert!(cov.iter().any(|&c| c > 0.35), "水平线应有墨");
+        assert!(bx <= 10 && by <= 40 && bw > 0);
     }
 
     fn sample(kind: ShapeKind) -> ShapeSpec {

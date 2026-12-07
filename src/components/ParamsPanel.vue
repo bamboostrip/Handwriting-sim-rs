@@ -409,6 +409,13 @@ function expandRegions(): void {
             </div>
 
             <div class="group-card">
+              <span class="group-legend">公式</span>
+              <div class="field-row">
+                <NCheckbox v-model:checked="store.mathEnabled">识别 $…$ / $$…$$ 公式</NCheckbox>
+              </div>
+            </div>
+
+            <div class="group-card">
               <span class="group-legend">边距</span>
               <div class="margin-grid">
                 <span></span>

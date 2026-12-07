@@ -9,9 +9,14 @@ use rand::Rng;
 // 从 `Rng` 拆到扩展 trait `RngExt`，需显式引入。
 use rand::RngExt;
 use rand_distr::{Distribution, Normal};
+use std::sync::Arc;
 
 use crate::core::font::FontFace;
-use crate::core::models::{Align, HandwritingParams, MiswriteMode, Paragraph, StrikeoutStyle};
+use crate::core::math_render::{self, FormulaPlan, MathFonts};
+use crate::core::math_scan;
+use crate::core::models::{
+    Align, HandwritingParams, MathDiagnostic, MiswriteMode, Paragraph, StrikeoutStyle,
+};
 
 /// 字体解析器函数类型别名。
 pub type FontResolver<'a, 'f> = dyn Fn(&str) -> Option<&'f FontFace> + 'a;
@@ -77,9 +82,30 @@ pub struct StyledLine {
     pub mask: Option<Vec<bool>>,
     /// 相对该行绘制基线的垂直偏移。
     pub offset: f32,
+    /// 该行占用的纵向高度（含公式撑高的部分）；无公式的行 = line_spacing。
+    pub advance: f32,
     /// 各样式分层。
     pub layers: Vec<StyledLayer>,
 }
+
+/// 公式排版上下文：字库、诊断与手绘笔画的种子来源。
+///
+/// `Some(..)` 才会识别 `$…$`；`None` 时整条流水线退回改造前的路径
+/// （这也是 `math_enabled = false` 的落点）。
+pub struct MathCtx<'a> {
+    pub fonts: &'a MathFonts,
+    /// 解析失败的公式（位置 + 中文原因）
+    pub diag: Vec<MathDiagnostic>,
+    /// 手绘笔画的种子来源
+    pub seed: u64,
+    /// 诊断里的区域下标（None = 正文）
+    pub region: Option<usize>,
+    /// 当前段落下标（诊断定位用；`layout_paragraphs_with_math` 逐段更新）
+    pub para: usize,
+}
+
+/// 公式在 `ResolvedChar` 里的占位字符（U+FFFC OBJECT REPLACEMENT CHARACTER）。
+const MATH_PLACEHOLDER: char = '\u{FFFC}';
 
 /// 一页排版结果，包含该页所有样式分层。
 #[derive(Debug, Clone)]
@@ -473,6 +499,8 @@ fn split_text_rows(rows: &[bool]) -> Vec<(usize, usize)> {
 }
 
 /// 渲染单个段落（分层样式支持），返回逐行 `StyledLine`。
+///
+/// 旧签名：不识别公式（`$` 是普通字符），行为与改造前完全一致。
 pub fn layout_paragraph_styled<'f>(
     params: &HandwritingParams,
     default_font: &'f FontFace,
@@ -481,8 +509,34 @@ pub fn layout_paragraph_styled<'f>(
     paragraph: &Paragraph,
     width: usize,
 ) -> Vec<StyledLine> {
+    layout_paragraph_styled_with_math(
+        params,
+        default_font,
+        font_resolver,
+        rng,
+        paragraph,
+        width,
+        None,
+    )
+}
+
+/// 渲染单个段落（分层样式 + 公式支持）。
+///
+/// `math = Some(..)` 时把 `$…$` / `$$…$$` 压成不可拆的行内盒子；
+/// `None` 时逐字符走原路径（`$` 是普通字符）。
+#[allow(clippy::too_many_arguments)]
+pub fn layout_paragraph_styled_with_math<'f>(
+    params: &HandwritingParams,
+    default_font: &'f FontFace,
+    font_resolver: Option<&FontResolver<'_, 'f>>,
+    rng: &mut impl Rng,
+    paragraph: &Paragraph,
+    width: usize,
+    math: Option<&mut MathCtx<'_>>,
+) -> Vec<StyledLine> {
 
     let width_f = width as f32;
+    let mut math = math;
     let line_spacing = params.total_line_spacing();
     let end_chars = params.end_chars.as_str();
     let start_chars = params.start_chars.as_str();
@@ -500,6 +554,8 @@ pub fn layout_paragraph_styled<'f>(
         font_size_sigma: f32,
         miswrite_rate: f32,
         miswrite_strikeout_style: StrikeoutStyle,
+        /// 公式：`Some` 时这一项是不可拆的行内盒子（`ch` 为占位符）
+        math: Option<Arc<FormulaPlan>>,
     }
 
     let mut resolved_chars: Vec<ResolvedChar> = Vec::new();
@@ -582,7 +638,7 @@ pub fn layout_paragraph_styled<'f>(
             perturb_theta_sigma,
         );
 
-        for ch in run.text.chars() {
+        let mut push_char = |ch: char, math_plan: Option<Arc<FormulaPlan>>| {
             resolved_chars.push(ResolvedChar {
                 ch,
                 font,
@@ -594,7 +650,50 @@ pub fn layout_paragraph_styled<'f>(
                 font_size_sigma,
                 miswrite_rate,
                 miswrite_strikeout_style,
+                math: math_plan,
             });
+        };
+
+        // 公式：按 §2.1 把 run 文字切成 文字 | 公式，公式压成一个不可拆项。
+        // 解析失败 → 记一条诊断，并把 `$…$` 源码原样按普通文字排。
+        // 开关打开时一律走扫描器（`\$` 才会还原成普通 `$`）。
+        if math.is_some() {
+            for seg in math_scan::scan(&run.text) {
+                match seg {
+                    math_scan::Segment::Text(text) => {
+                        for ch in text.chars() {
+                            push_char(ch, None);
+                        }
+                    }
+                    math_scan::Segment::Math { src, display, start } => {
+                        let ctx = math.as_deref_mut().unwrap();
+                        match math_render::plan(src, display, None, ctx.fonts) {
+                            Ok(plan) => push_char(MATH_PLACEHOLDER, Some(Arc::new(plan))),
+                            Err(err) => {
+                                let delim = if display { "$$" } else { "$" };
+                                let mut echo: String = delim.to_string();
+                                echo.push_str(src);
+                                echo.push_str(delim);
+                                let truncated: String = src.chars().take(80).collect();
+                                ctx.diag.push(MathDiagnostic {
+                                    region: ctx.region,
+                                    para: ctx.para,
+                                    col: start,
+                                    src: truncated,
+                                    message: math_render::friendly_error(&err),
+                                });
+                                for ch in echo.chars() {
+                                    push_char(ch, None);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for ch in run.text.chars() {
+                push_char(ch, None);
+            }
         }
     }
 
@@ -618,6 +717,7 @@ pub fn layout_paragraph_styled<'f>(
         rewrite_x: f32,
         style: PerturbStyle,
         strikeout_style: StrikeoutStyle,
+        math: Option<Arc<FormulaPlan>>,
     }
 
     let mut placed: Vec<Placed> = Vec::new();
@@ -636,6 +736,50 @@ pub fn layout_paragraph_styled<'f>(
             if ch == '\n' {
                 i += 1;
                 break;
+            }
+
+            // 公式 = 不可拆的行内盒子：
+            // - 行内已有内容且放不下 → 换行（公式项不消费，下一轮重新处理）；
+            // - 到了行首还放不下 → 折行 + 缩小后重新规划；
+            // - 不抽随机数：公式内部不做字号抖动、不参与写错字模拟。
+            if let Some(plan) = &sc.math {
+                let em = sc.font_size.max(1.0);
+                let limit = width_f - params.right_margin;
+                let natural = plan.width as f32 * em;
+                if i > line_start_i && x + natural > limit {
+                    break;
+                }
+                let mut chosen = plan.clone();
+                let mut plan_w = natural;
+                if x + natural > limit {
+                    let avail_em = f64::from((limit - x).max(1.0)) / f64::from(em);
+                    if let Some(ctx) = math.as_deref() {
+                        if let Ok(re) =
+                            math_render::plan(&plan.src, plan.display, Some(avail_em), ctx.fonts)
+                        {
+                            plan_w = re.width as f32 * em;
+                            chosen = Arc::new(re);
+                        }
+                    }
+                }
+                placed.push(Placed {
+                    ch: MATH_PLACEHOLDER,
+                    correct_ch: MATH_PLACEHOLDER,
+                    font: sc.font,
+                    x,
+                    y,
+                    size: em,
+                    line: line_ys.len() - 1,
+                    miswrite: false,
+                    angle: 0.0,
+                    rewrite_x: 0.0,
+                    style: sc.style.clone(),
+                    strikeout_style: sc.miswrite_strikeout_style,
+                    math: Some(chosen),
+                });
+                x += plan_w + sc.word_spacing;
+                i += 1;
+                continue;
             }
             // 换行规则：当前行必须至少放置了 1 个字符后，才允许根据边距或禁止字符换行，避免行首直接 break 导致死循环
             if i > line_start_i {
@@ -698,6 +842,7 @@ pub fn layout_paragraph_styled<'f>(
                 rewrite_x,
                 style: sc.style.clone(),
                 strikeout_style: sc.miswrite_strikeout_style,
+                math: None,
             });
 
             x = x_next;
@@ -731,7 +876,10 @@ pub fn layout_paragraph_styled<'f>(
         let mut min_x = vec![f32::MAX; line_ys.len()];
         let mut max_x = vec![f32::MIN; line_ys.len()];
         for item in &placed {
-            let w = item.font.glyph_width(item.ch, item.size);
+            let w = match &item.math {
+                Some(plan) => plan.width as f32 * item.size,
+                None => item.font.glyph_width(item.ch, item.size),
+            };
             min_x[item.line] = min_x[item.line].min(item.x);
             let mut right_w = item.x + w;
             if item.miswrite && params.miswrite_rewrite_mode == MiswriteMode::Rewrite {
@@ -755,9 +903,34 @@ pub fn layout_paragraph_styled<'f>(
         None
     };
 
+    // 公式行高补偿（§5.6 第 4 点）：公式撑高的部分逐行累计，后续行整体下移。
+    let has_math = placed.iter().any(|p| p.math.is_some());
+    let mut above = vec![0.0f32; line_ys.len()];
+    let mut below = vec![0.0f32; line_ys.len()];
+    if has_math {
+        for item in &placed {
+            if let Some(plan) = &item.math {
+                let em = item.size;
+                let a = (plan.height as f32 * em - item.font.ascent(em)).max(0.0);
+                let d = (plan.depth as f32 * em - item.font.descent(em)).max(0.0);
+                above[item.line] = above[item.line].max(a);
+                below[item.line] = below[item.line].max(d);
+            }
+        }
+    }
+    let extra_h: f32 = above.iter().zip(below.iter()).map(|(a, b)| a + b).sum();
+    let mut final_y = line_ys.clone();
+    if has_math {
+        let mut acc = 0.0;
+        for k in 0..final_y.len() {
+            final_y[k] = line_ys[k] + acc + above[k];
+            acc += above[k] + below[k];
+        }
+    }
+
     // 阶段二：按段落实际高度创建画布并绘制
     let canvas_h =
-        (y + params.font_size + 4.0 * params.line_spacing_sigma + 4.0).max(1.0) as usize;
+        (y + params.font_size + extra_h + 4.0 * params.line_spacing_sigma + 4.0).max(1.0) as usize;
 
     let mut unique_styles: Vec<PerturbStyle> = Vec::new();
     for item in &placed {
@@ -775,13 +948,34 @@ pub fn layout_paragraph_styled<'f>(
             (None, None) => 0.0,
         };
         let dx = item.x + shift;
-        let baseline_y = item.y + item.font.ascent(item.size);
+        let base_y = if has_math {
+            final_y[item.line] + (item.y - line_ys[item.line])
+        } else {
+            item.y
+        };
+        let baseline_y = base_y + item.font.ascent(item.size);
 
         let style_idx = unique_styles
             .iter()
             .position(|s| s.matches(&item.style))
             .unwrap();
         let target_mask = &mut style_masks[style_idx];
+
+        if let Some(plan) = &item.math {
+            let (fonts, seed) = match math.as_deref() {
+                Some(ctx) => (ctx.fonts, ctx.seed),
+                None => (MathFonts::global(), 0),
+            };
+            let draw_ctx = math_render::DrawCtx {
+                hand: item.font,
+                fonts,
+                em: item.size,
+                pen_seed: seed ^ ((item.x.to_bits() as u64) << 17) ^ (item.line as u64),
+                steady: item.style.is_printed(),
+            };
+            math_render::draw(plan, &draw_ctx, dx, baseline_y, target_mask, width, canvas_h);
+            continue;
+        }
 
         item.font
             .rasterize(item.ch, item.size, dx, baseline_y, target_mask, width, canvas_h);
@@ -829,45 +1023,111 @@ pub fn layout_paragraph_styled<'f>(
         .map(|r| r.iter().any(|&b| b))
         .collect();
     let bands = split_text_rows(&rows);
-    let mut bi = 0usize;
-    let off_max = 0.8 * line_spacing;
     let mut lines: Vec<StyledLine> = Vec::new();
 
-    for &yk in &line_ys {
-        if bi < bands.len() && (bands[bi].0 as f32) < yk + line_spacing / 2.0 {
-            let s0 = bands[bi].0;
-            let mut e = bands[bi].1;
-            bi += 1;
-            while bi < bands.len() && (bands[bi].0 as f32) < yk + line_spacing / 2.0 {
-                e = bands[bi].1;
+    if !has_math {
+        // 旧路径：按"带起点离哪条行中线近"切带 + offset 夹取。
+        // 这是"不含公式逐字节不变"的保证（R3），不要合并进下面的新路径。
+        let mut bi = 0usize;
+        let off_max = 0.8 * line_spacing;
+        for &yk in &line_ys {
+            if bi < bands.len() && (bands[bi].0 as f32) < yk + line_spacing / 2.0 {
+                let s0 = bands[bi].0;
+                let mut e = bands[bi].1;
                 bi += 1;
-            }
-            let off_min = -0.85 * params.font_size - 0.25 * line_spacing;
-            let off = ((s0 as f32 - yk).max(off_min)).min(off_max);
-
-            let mut line_layers: Vec<StyledLayer> = Vec::new();
-            for (style, s_mask) in unique_styles.iter().zip(style_masks.iter()) {
-                let slice = s_mask[s0 * width..e * width].to_vec();
-                if slice.iter().any(|&b| b) {
-                    line_layers.push(StyledLayer {
-                        style: style.clone(),
-                        mask: slice,
-                    });
+                while bi < bands.len() && (bands[bi].0 as f32) < yk + line_spacing / 2.0 {
+                    e = bands[bi].1;
+                    bi += 1;
                 }
+                let off_min = -0.85 * params.font_size - 0.25 * line_spacing;
+                let off = ((s0 as f32 - yk).max(off_min)).min(off_max);
+
+                let mut line_layers: Vec<StyledLayer> = Vec::new();
+                for (style, s_mask) in unique_styles.iter().zip(style_masks.iter()) {
+                    let slice = s_mask[s0 * width..e * width].to_vec();
+                    if slice.iter().any(|&b| b) {
+                        line_layers.push(StyledLayer {
+                            style: style.clone(),
+                            mask: slice,
+                        });
+                    }
+                }
+                let comb_slice = combined_mask[s0 * width..e * width].to_vec();
+                lines.push(StyledLine {
+                    mask: Some(comb_slice),
+                    offset: off,
+                    advance: line_spacing,
+                    layers: line_layers,
+                });
+            } else {
+                lines.push(StyledLine {
+                    mask: None,
+                    offset: 0.0,
+                    advance: line_spacing,
+                    layers: Vec::new(),
+                });
             }
-            let comb_slice = combined_mask[s0 * width..e * width].to_vec();
-            lines.push(StyledLine {
-                mask: Some(comb_slice),
-                offset: off,
-                layers: line_layers,
-            });
+        }
+        return lines;
+    }
+
+    // 含公式：按行盒切带（§5.6 第 6 点）。任何一条带无论记到哪一行，落点都精确。
+    let n = line_ys.len();
+    let tops: Vec<f32> = (0..n).map(|k| final_y[k] - above[k]).collect();
+    let bottoms: Vec<f32> = (0..n)
+        .map(|k| final_y[k] + params.font_size + below[k])
+        .collect();
+    let mut bounds = vec![0.0f32; n + 1];
+    for k in 1..n {
+        bounds[k] = (bottoms[k - 1] + tops[k]) / 2.0;
+    }
+    bounds[n] = canvas_h as f32;
+
+    for k in 0..n {
+        let advance = if k + 1 < n {
+            tops[k + 1] - tops[k]
         } else {
+            line_spacing + above[k] + below[k]
+        };
+        let lo = bounds[k].max(0.0) as usize;
+        let hi = (bounds[k + 1].max(bounds[k]) as usize).min(canvas_h);
+        let mut s0: Option<usize> = None;
+        let mut e = 0usize;
+        for (row, &inked) in rows.iter().enumerate().take(hi).skip(lo) {
+            if inked {
+                if s0.is_none() {
+                    s0 = Some(row);
+                }
+                e = row + 1;
+            }
+        }
+        let Some(s0) = s0 else {
             lines.push(StyledLine {
                 mask: None,
                 offset: 0.0,
+                advance,
                 layers: Vec::new(),
             });
+            continue;
+        };
+        let off = s0 as f32 - tops[k];
+        let mut line_layers: Vec<StyledLayer> = Vec::new();
+        for (style, s_mask) in unique_styles.iter().zip(style_masks.iter()) {
+            let slice = s_mask[s0 * width..e * width].to_vec();
+            if slice.iter().any(|&b| b) {
+                line_layers.push(StyledLayer {
+                    style: style.clone(),
+                    mask: slice,
+                });
+            }
         }
+        let comb_slice = combined_mask[s0 * width..e * width].to_vec();
+        lines.push(StyledLine {
+            mask: Some(comb_slice),
+            offset: off,
+            advance,
+            layers: line_layers,
+        });
     }
     lines
 }
@@ -897,71 +1157,104 @@ pub fn layout_paragraphs_styled<'f>(
     width: usize,
     height: usize,
 ) -> Vec<StyledPage> {
+    layout_paragraphs_styled_with_math(
+        params,
+        default_font,
+        font_resolver,
+        rng,
+        paragraphs,
+        width,
+        height,
+        None,
+    )
+}
+
+/// 全部段落 → 逐行流式分页（分层样式 + 公式支持）。
+///
+/// `math = None` 时与改造前完全一致（含分页的浮点运算顺序）。
+#[allow(clippy::too_many_arguments)]
+pub fn layout_paragraphs_styled_with_math<'f>(
+    params: &HandwritingParams,
+    default_font: &'f FontFace,
+    font_resolver: Option<&FontResolver<'_, 'f>>,
+    rng: &mut impl Rng,
+    paragraphs: &[Paragraph],
+    width: usize,
+    height: usize,
+    math: Option<&mut MathCtx<'_>>,
+) -> Vec<StyledPage> {
 
     let line_spacing = params.total_line_spacing();
     let lead = line_spacing - params.font_size;
     let limit = height as f32 - params.bottom_margin - params.font_size;
 
     let mut all_lines: Vec<StyledLine> = Vec::new();
-    for para in paragraphs {
-        let mut lines =
-            layout_paragraph_styled(params, default_font, font_resolver, rng, para, width);
+    let mut math = math;
+    for (idx, para) in paragraphs.iter().enumerate() {
+        if let Some(ctx) = math.as_deref_mut() {
+            ctx.para = idx;
+        }
+        let mut lines = layout_paragraph_styled_with_math(
+            params,
+            default_font,
+            font_resolver,
+            rng,
+            para,
+            width,
+            math.as_deref_mut(),
+        );
         if lines.is_empty() {
             lines.push(StyledLine {
                 mask: None,
                 offset: 0.0,
+                advance: line_spacing,
                 layers: Vec::new(),
             });
         }
         all_lines.extend(lines);
     }
 
+    let has_math = all_lines
+        .iter()
+        .any(|l| (l.advance - line_spacing).abs() > 1e-4);
+
     let mut pages: Vec<StyledPage> = Vec::new();
     let mut current_layers: Vec<StyledLayer> = Vec::new();
     let mut page_has_ink = false;
     let mut draw_y = params.top_margin + lead;
 
-    for line in all_lines {
-        if draw_y > limit && page_has_ink {
-            pages.push(StyledPage {
-                layers: std::mem::take(&mut current_layers),
-            });
-            page_has_ink = false;
-            draw_y = params.top_margin + lead;
-        }
-        if line.mask.is_some() {
-            let row0 = (draw_y + line.offset).round() as isize;
-            for line_layer in line.layers {
-                let layer_idx = if let Some(pos) = current_layers
-                    .iter()
-                    .position(|l| l.style.matches(&line_layer.style))
-                {
-                    pos
-                } else {
-                    current_layers.push(StyledLayer {
-                        style: line_layer.style.clone(),
-                        mask: vec![false; width * height],
-                    });
-                    current_layers.len() - 1
-                };
-
-                let dst_mask = &mut current_layers[layer_idx].mask;
-                for (by, row) in line_layer.mask.chunks(width).enumerate() {
-                    let ty = row0 + by as isize;
-                    if ty < 0 || ty >= height as isize {
-                        continue;
-                    }
-                    let dst_row = &mut dst_mask[ty as usize * width..(ty as usize + 1) * width];
-                    for (x, &b) in row.iter().enumerate() {
-                        if b {
-                            dst_row[x] = true;
-                            page_has_ink = true;
-                        }
-                    }
-                }
+    if !has_math {
+        for line in all_lines {
+            if draw_y > limit && page_has_ink {
+                pages.push(StyledPage {
+                    layers: std::mem::take(&mut current_layers),
+                });
+                page_has_ink = false;
+                draw_y = params.top_margin + lead;
             }
+            copy_line_into_page(&line, draw_y, width, height, &mut current_layers, &mut page_has_ink);
+            draw_y += line_spacing;
         }
-        draw_y += line_spacing;
+    } else {
+        // 含公式：`abs_y` 是"当前行盒顶在段落坐标系里的位置"，跨页不重置；
+        // `page_base` 是本页第一行的盒顶，换算页内 y 只做减法（见 §5.6 第 7 点）。
+        let mut abs_y = lead;
+        let mut page_base = lead;
+        for line in all_lines {
+            let box_h = line.advance - (line_spacing - params.font_size);
+            if page_has_ink
+                && params.top_margin + (abs_y - page_base) + box_h > height as f32 - params.bottom_margin
+            {
+                pages.push(StyledPage {
+                    layers: std::mem::take(&mut current_layers),
+                });
+                page_has_ink = false;
+                page_base = abs_y;
+            }
+            let row0 = params.top_margin + (abs_y - page_base);
+            copy_line_into_page(&line, row0, width, height, &mut current_layers, &mut page_has_ink);
+            abs_y += line.advance;
+        }
     }
 
     if page_has_ink || pages.is_empty() {
@@ -970,6 +1263,50 @@ pub fn layout_paragraphs_styled<'f>(
         });
     }
     pages
+}
+
+/// 把一行（按 `line.offset` 偏移）叠加进当前页的分层掩码。
+fn copy_line_into_page(
+    line: &StyledLine,
+    draw_y: f32,
+    width: usize,
+    height: usize,
+    current_layers: &mut Vec<StyledLayer>,
+    page_has_ink: &mut bool,
+) {
+    if line.mask.is_none() {
+        return;
+    }
+    let row0 = (draw_y + line.offset).round() as isize;
+    for line_layer in &line.layers {
+        let layer_idx = if let Some(pos) = current_layers
+            .iter()
+            .position(|l| l.style.matches(&line_layer.style))
+        {
+            pos
+        } else {
+            current_layers.push(StyledLayer {
+                style: line_layer.style.clone(),
+                mask: vec![false; width * height],
+            });
+            current_layers.len() - 1
+        };
+
+        let dst_mask = &mut current_layers[layer_idx].mask;
+        for (by, row) in line_layer.mask.chunks(width).enumerate() {
+            let ty = row0 + by as isize;
+            if ty < 0 || ty >= height as isize {
+                continue;
+            }
+            let dst_row = &mut dst_mask[ty as usize * width..(ty as usize + 1) * width];
+            for (x, &b) in row.iter().enumerate() {
+                if b {
+                    dst_row[x] = true;
+                    *page_has_ink = true;
+                }
+            }
+        }
+    }
 }
 
 /// 全部段落 → 逐行流式分页，返回各页前景掩码（对齐 Python `_paragraph_pages`）。
@@ -1692,6 +2029,152 @@ mod tests {
         // 测试文本排版在极小宽度（8px）下也能正常终止
         let res = layout_text(&p, &font, &mut rng, "极窄宽度防止死循环测试", 0, 8, 32, true);
         assert!(res.consumed > 0, "文本排版在极窄宽度下应推进消费字符");
+    }
+
+    // ---- 公式接入 ----
+
+    fn math_ctx() -> MathCtx<'static> {
+        MathCtx {
+            fonts: MathFonts::global(),
+            diag: Vec::new(),
+            seed: 0x1234_5678,
+            region: None,
+            para: 0,
+        }
+    }
+
+    fn para_with(text: &str) -> Paragraph {
+        Paragraph {
+            text: text.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn plain_params() -> HandwritingParams {
+        let mut p = params();
+        p.word_spacing_sigma = 0.0;
+        p.font_size_sigma = 0.0;
+        p.line_spacing_sigma = 0.0;
+        p.perturb_x_sigma = 0.0;
+        p.perturb_y_sigma = 0.0;
+        p.perturb_theta_sigma = 0.0;
+        p
+    }
+
+    /// 不含公式时，传不传 `MathCtx` 输出必须逐字节一致（零回归硬指标）。
+    #[test]
+    fn plain_paragraph_is_identical_with_math_ctx() {
+        let Some(path) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let font = FontFace::load(&path, 36.0).unwrap();
+        let p = plain_params();
+        let mut ctx = math_ctx();
+        let a = layout_paragraph_styled(
+            &p,
+            &font,
+            None,
+            &mut rand::rngs::StdRng::seed_from_u64(7),
+            &para(),
+            600,
+        );
+        let b = layout_paragraph_styled_with_math(
+            &p,
+            &font,
+            None,
+            &mut rand::rngs::StdRng::seed_from_u64(7),
+            &para(),
+            600,
+            Some(&mut ctx),
+        );
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert_eq!(x.mask, y.mask);
+            assert_eq!(x.offset, y.offset);
+            assert_eq!(x.advance, y.advance);
+        }
+        assert!(ctx.diag.is_empty(), "普通文字不应产生公式诊断");
+    }
+
+    /// 行内公式 = 一个不可拆盒子：有墨迹，且该行被撑高（advance > line_spacing）。
+    #[test]
+    fn inline_formula_is_one_box_and_raises_line() {
+        let Some(path) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let font = FontFace::load(&path, 36.0).unwrap();
+        let p = plain_params();
+        let mut ctx = math_ctx();
+        let text = r"公式 $x^2 + \frac{a}{b} = 0$ 结束";
+        let lines = layout_paragraph_styled_with_math(
+            &p,
+            &font,
+            None,
+            &mut rand::rngs::StdRng::seed_from_u64(7),
+            &para_with(text),
+            600,
+            Some(&mut ctx),
+        );
+        assert!(ctx.diag.is_empty(), "{:?}", ctx.diag);
+        assert!(!lines.is_empty());
+        assert!(
+            lines.iter().any(|l| l.mask.is_some()),
+            "公式应产生墨迹"
+        );
+        let max_advance = lines.iter().map(|l| l.advance).fold(0.0f32, f32::max);
+        assert!(
+            max_advance > p.total_line_spacing() + 1.0,
+            "含分式的行应被撑高：{max_advance}"
+        );
+    }
+
+    /// 解析失败的公式：原样显示源码、记一条诊断，不拖垮整段。
+    #[test]
+    fn bad_formula_keeps_source_and_reports_diagnostic() {
+        let Some(path) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let font = FontFace::load(&path, 36.0).unwrap();
+        let p = plain_params();
+        let mut ctx = math_ctx();
+        let lines = layout_paragraph_styled_with_math(
+            &p,
+            &font,
+            None,
+            &mut rand::rngs::StdRng::seed_from_u64(7),
+            &para_with(r"坏公式 $\frac{a}$ 结束"),
+            600,
+            Some(&mut ctx),
+        );
+        assert_eq!(ctx.diag.len(), 1, "应有一条公式诊断");
+        assert!(ctx.diag[0].message.contains("花括号"), "{}", ctx.diag[0].message);
+        assert!(lines.iter().any(|l| l.mask.is_some()), "源码仍应作为普通文字排出来");
+    }
+
+    /// 独立的 `$$…$$` 在段落里也走同一条路径。
+    #[test]
+    fn display_formula_renders_in_paragraph() {
+        let Some(path) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let font = FontFace::load(&path, 36.0).unwrap();
+        let p = plain_params();
+        let mut ctx = math_ctx();
+        let lines = layout_paragraph_styled_with_math(
+            &p,
+            &font,
+            None,
+            &mut rand::rngs::StdRng::seed_from_u64(11),
+            &para_with(r"$$E = mc^2$$"),
+            600,
+            Some(&mut ctx),
+        );
+        assert!(ctx.diag.is_empty(), "{:?}", ctx.diag);
+        assert!(lines.iter().any(|l| l.mask.is_some()));
     }
 }
 

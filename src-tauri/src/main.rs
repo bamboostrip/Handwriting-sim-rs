@@ -50,6 +50,15 @@ struct PresetItem {
     path: String,
 }
 
+/// `render_preview` 的返回：预览页 + 公式诊断（诊断不阻断渲染）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewOutput {
+    pages: Vec<PngPage>,
+    /// 无法识别的公式（前端在顶部提示"有 N 处公式无法识别"）
+    warnings: Vec<models::MathDiagnostic>,
+}
+
 /// UiParams → 引擎参数 + 校验（纯背景预览合法，对齐原 collect_params 行为）。
 fn checked_params(p: &UiParams) -> Result<models::HandwritingParams, String> {
     let hp = p
@@ -111,12 +120,13 @@ fn render_preview(
     app: AppHandle,
     state: State<'_, AppState>,
     params: UiParams,
-) -> Result<Vec<PngPage>, String> {
+) -> Result<PreviewOutput, String> {
     let _render_guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let hp = checked_params(&params)?;
     let seed = state.seed.fetch_add(1, Ordering::SeqCst) + 1;
     let t0 = std::time::Instant::now();
-    let mut pages = engine::render_all_pages_preview(&hp, seed).map_err(|e| e.to_string())?;
+    let (mut pages, diag) =
+        engine::render_all_pages_preview_with_diag(&hp, seed).map_err(|e| e.to_string())?;
     if params.bounds_visible {
         let color = models::parse_color(params.bounds_color.trim()).unwrap_or([76, 166, 166]);
         for page in pages.iter_mut() {
@@ -152,11 +162,15 @@ fn render_preview(
     let w = pages.first().map(|p| p.width()).unwrap_or(0);
     let h = pages.first().map(|p| p.height()).unwrap_or(0);
     eprintln!(
-        "[GUI] 预览完成：{:.0}ms（{} 页，{w}x{h}，seed={seed}）",
+        "[GUI] 预览完成：{:.0}ms（{} 页，{w}x{h}，seed={seed}，公式诊断 {} 条）",
         t0.elapsed().as_secs_f64() * 1000.0,
         pages.len(),
+        diag.math.len(),
     );
-    Ok(out)
+    Ok(PreviewOutput {
+        pages: out,
+        warnings: diag.math,
+    })
 }
 
 /// 全分辨率批量导出 PNG（0.png、1.png…）。目录由前端对话框选定后传入。
@@ -183,6 +197,91 @@ fn export_pdf(state: State<'_, AppState>, params: UiParams, path: String) -> Res
     let hp = checked_params(&params)?;
     let seed = state.seed.load(Ordering::SeqCst);
     engine::export_pdf(&hp, Path::new(path.trim()), seed).map_err(|e| e.to_string())
+}
+
+/// 公式对话框的入参。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FormulaPreviewArgs {
+    /// LaTeX 源码（不含定界符）
+    src: String,
+    /// true = 独立公式（Display 样式）
+    display: bool,
+    font_path: String,
+    font_size: f32,
+    /// 墨水颜色 #RRGGBB
+    fill: String,
+}
+
+/// 区域自动撑高的测量结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RegionMeasure {
+    index: usize,
+    needed_h: f32,
+}
+
+/// 公式预览的纯渲染部分（不落盘，便于单测）：单条 LaTeX → 白底 RGBA 图。
+fn render_formula_image(args: &FormulaPreviewArgs) -> Result<image::RgbaImage, String> {
+    let font_path = args.font_path.trim();
+    if font_path.is_empty() || !Path::new(font_path).is_file() {
+        return Err("请先在「字迹」里选择手写字体".to_string());
+    }
+    let face = handwrite_sim::core::font::FontFace::load(Path::new(font_path), args.font_size)?;
+    let (w, h, mask, _notes) = handwrite_sim::core::math_render::render_source_mask(
+        &args.src,
+        args.display,
+        &face,
+        args.font_size,
+        false,
+    )
+    .map_err(|e| handwrite_sim::core::math_render::friendly_error(&e))?;
+    let fill = models::parse_color(args.fill.trim()).unwrap_or([0, 0, 0]);
+    let mut img = image::RgbaImage::from_pixel(
+        w as u32,
+        h as u32,
+        image::Rgba([255, 255, 255, 255]),
+    );
+    for (idx, &on) in mask.iter().enumerate() {
+        if on {
+            let (x, y) = ((idx % w) as u32, (idx / w) as u32);
+            img.put_pixel(x, y, image::Rgba([fill[0], fill[1], fill[2], 255]));
+        }
+    }
+    Ok(img)
+}
+
+/// 公式对话框的实时预览：单条公式 → 白底 PNG（缓存目录，经 asset 协议显示）。
+/// async：Rust 端排版 + 绘制约 1~3ms，但连续输入会高频调用，放在线程池里更稳。
+#[tauri::command(async)]
+fn render_formula_preview(app: AppHandle, args: FormulaPreviewArgs) -> Result<PngPage, String> {
+    let img = render_formula_image(&args)?;
+    let (w, h) = img.dimensions();
+    let dir = cache_dir(&app)?;
+    let path = dir.join("formula-preview.png");
+    img.save(&path).map_err(|e| e.to_string())?;
+    Ok(PngPage {
+        path: path.to_string_lossy().into_owned(),
+        width: w,
+        height: h,
+    })
+}
+
+/// 每个含公式区域"内容实际需要的高度"（px，区域坐标系）。前端据此自动撑高区域。
+#[tauri::command(async)]
+fn measure_regions(
+    state: State<'_, AppState>,
+    params: UiParams,
+) -> Result<Vec<RegionMeasure>, String> {
+    let hp = checked_params(&params)?;
+    let eng = engine::DefaultEngine::new(state.seed.load(Ordering::SeqCst));
+    let list = eng
+        .measure_region_heights(&hp)
+        .map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|(index, needed_h)| RegionMeasure { index, needed_h })
+        .collect())
 }
 
 /// 导入 docx：解析段落文本 + 对齐 + 首行缩进 + 富文本 Runs 与主字体名。
@@ -403,6 +502,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             render_preview,
+            render_formula_preview,
+            measure_regions,
             export_files,
             export_pdf,
             import_docx,
@@ -446,4 +547,62 @@ pub fn run() {
 
 fn main() {
     run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn system_font() -> Option<PathBuf> {
+        [
+            r"C:\Windows\Fonts\simkai.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\simhei.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    }
+
+    /// 公式对话框预览：能出图、有墨色像素。
+    #[test]
+    fn formula_preview_image_renders_ink() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let args = FormulaPreviewArgs {
+            src: r"\frac{a}{b} + \sqrt{x^2-4ac}".into(),
+            display: true,
+            font_path: font.to_string_lossy().into_owned(),
+            font_size: 32.0,
+            fill: "#112233".into(),
+        };
+        let img = render_formula_image(&args).expect("预览应成功");
+        assert!(img.width() > 20 && img.height() > 10, "{}x{}", img.width(), img.height());
+        assert!(
+            img.pixels().any(|p| p.0[0] < 200),
+            "预览应有墨色像素"
+        );
+    }
+
+    /// 写错的公式：返回中文原因（对话框即时错误提示用）。
+    #[test]
+    fn formula_preview_reports_parse_error() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let args = FormulaPreviewArgs {
+            src: r"\frac{a}".into(),
+            display: false,
+            font_path: font.to_string_lossy().into_owned(),
+            font_size: 32.0,
+            fill: "#000000".into(),
+        };
+        let err = render_formula_image(&args).unwrap_err();
+        assert!(err.contains("花括号"), "{err}");
+    }
 }

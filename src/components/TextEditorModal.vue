@@ -3,8 +3,11 @@
 //!
 //! 内容与交互完全复用 ParaEditor（对齐 / 首行缩进 / 选区角色标记都在这里）。
 
+import { ref } from "vue";
 import { NButton, NModal } from "naive-ui";
 import ParaEditor from "./ParaEditor.vue";
+import FormulaDialog from "./FormulaDialog.vue";
+import { captureSelection, insertAtSelection, type SavedSelection } from "../formula";
 import {
   applyRoleToSelection,
   closeTextEditor,
@@ -16,6 +19,21 @@ import {
   store,
   toggleIndent,
 } from "../store";
+
+const formulaOpen = ref(false);
+let savedSelection: SavedSelection = { host: null, range: null };
+
+/** 打开公式对话框前先记住正文选区（弹窗会抢焦点）。 */
+function openFormula(): void {
+  savedSelection = captureSelection(document.querySelector<HTMLElement>(".para-editor"));
+  formulaOpen.value = true;
+}
+
+/** 确认插入：还原选区 → 写入 `$…$` → 触发渲染。 */
+function insertFormula(text: string): void {
+  insertAtSelection(savedSelection, text);
+  scheduleRender();
+}
 
 function onShowChange(show: boolean): void {
   if (!show) closeTextEditor();
@@ -48,6 +66,9 @@ function done(): void {
       <NButton size="tiny" @mousedown.prevent @click="setAlign(2)">右对齐</NButton>
       <NButton size="tiny" @mousedown.prevent @click="toggleIndent(true)">首行缩进</NButton>
       <NButton size="tiny" @mousedown.prevent @click="toggleIndent(false)">取消缩进</NButton>
+      <NButton size="tiny" type="primary" secondary @mousedown.prevent @click="openFormula()">
+        ƒ 公式
+      </NButton>
       <span class="text-editor-toolbar-hint">回车分段 · 选中文字可交给某个笔迹角色</span>
     </div>
 
@@ -81,6 +102,12 @@ function done(): void {
     <ParaEditor />
 
     <div class="text-editor-status">{{ store.paraStatus }}</div>
+
+    <FormulaDialog
+      :show="formulaOpen"
+      @update:show="formulaOpen = $event"
+      @insert="insertFormula"
+    />
 
     <template #footer>
       <div class="text-editor-footer">

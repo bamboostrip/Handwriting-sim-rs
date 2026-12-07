@@ -9,6 +9,7 @@ import { createDiscreteApi } from "naive-ui";
 import { useDebounceFn } from "@vueuse/core";
 import { api, assetUrl, dialogs } from "./api";
 import type {
+  MathDiagnostic,
   SystemFontItem,
   UiHandwritingRole,
   UiParams,
@@ -437,6 +438,7 @@ export const store = reactive({
   marginRight: 30,
   boundsVisible: false,
   boundsColor: "#4ca6a6",
+  mathEnabled: true,
   endChars: "，。",
   startChars: "",
 
@@ -481,6 +483,8 @@ export const store = reactive({
 
   // ---- 预览 ----
   previewPages: [] as { url: string; width: number; height: number }[],
+  /** 最近一次预览里无法识别的公式（不阻断渲染，仅提示） */
+  mathWarnings: [] as MathDiagnostic[],
   pageIndex: 0,
   previewBgIdx: 0,
   /** 列表「🔍」请求聚焦的区域索引（-1 = 无）；token 自增驱动预览组件应用 */
@@ -515,8 +519,7 @@ export const store = reactive({
   errorSource: "" as "" | "render" | "export" | "preset",
 
   // ---- 关于与版本更新 ----
-  aboutModalOpen: false,
-  helpModalOpen: false,
+  aboutModalOpen: false,  helpModalOpen: false,
   helpTab: "quickstart",
   updateModalOpen: false,
   updateInfo: null as UpdateInfo | null,
@@ -899,6 +902,7 @@ export async function loadSample(): Promise<void> {
   store.fontColor = "#130e0b";
   store.miswriteRate = 0;
   store.boundsVisible = false;
+  store.mathEnabled = true;
   store.roles = defaultRoles();
   store.regions.splice(0);
   store.regionMode = false;
@@ -1043,6 +1047,7 @@ export function buildParams(): UiParams {
     startChars: store.startChars,
     boundsVisible: store.boundsVisible,
     boundsColor: store.boundsColor,
+    mathEnabled: store.mathEnabled,
   };
 }
 
@@ -1067,7 +1072,7 @@ export async function doRender(): Promise<void> {
   store.rendering = true;
   store.status = "渲染中…";
   try {
-    const pages = await api.renderPreview(buildParams());
+    const { pages, warnings } = await api.renderPreview(buildParams());
     if (seq !== renderSeq) return;
     const stamp = Date.now();
     store.previewPages = pages.map((p) => ({
@@ -1076,7 +1081,11 @@ export async function doRender(): Promise<void> {
       height: p.height,
     }));
     if (store.pageIndex >= pages.length) store.pageIndex = 0;
-    store.status = `预览完成，共 ${pages.length} 页`;
+    store.mathWarnings = warnings ?? [];
+    store.status =
+      store.mathWarnings.length > 0
+        ? `预览完成，共 ${pages.length} 页（有 ${store.mathWarnings.length} 处公式无法识别）`
+        : `预览完成，共 ${pages.length} 页`;
     // 只清理「渲染产生」的错误：导出/预设错误不应被一次成功渲染顺手擦掉
     if (store.errorSource === "render") {
       store.errorBanner = "";
@@ -1699,6 +1708,7 @@ export function applyPreset(
   store.marginRight = Math.round(num(p.marginRight, 30));
   store.boundsVisible = p.boundsVisible ?? false;
   store.boundsColor = normalizeHex(p.boundsColor || "#4ca6a6");
+  store.mathEnabled = p.mathEnabled ?? true;
   store.endChars = p.endChars ?? "，。";
   store.startChars = p.startChars ?? "";
   if (p.roles && p.roles.length > 0) {
@@ -2205,7 +2215,9 @@ export function regionLabel(r: Region, index: number): string {
   const page = r.page > 1 ? ` 第${r.page}页` : "";
   const custom = regionHasOverrides(r) ? " ⚙" : "";
   const tablePrefix = r.tableIndex ? `表${r.tableIndex}·` : "";
-  return `${tablePrefix}${index}. ${style}${page} ${[...r.text].length}字 (${r.x},${r.y} ${r.w}×${r.h})${custom}`;
+  // 含公式的区域在列表里带 ƒ 标记（一眼看出哪里写了 LaTeX）
+  const math = /[$]|\\\(|\\\[/.test(r.text) ? " ƒ" : "";
+  return `${tablePrefix}${index}. ${style}${math}${page} ${[...r.text].length}字 (${r.x},${r.y} ${r.w}×${r.h})${custom}`;
 }
 
 /** 把矩形钳制到背景范围并保证最小尺寸（对齐原 clamp_rect）。
@@ -2340,6 +2352,41 @@ export function confirmRegionDialog(): void {
   }
   cancelRegionDialog();
   scheduleRender();
+  void autoGrowMathRegions();
+}
+
+/**
+ * 含公式的区域：内容放不下时自动撑高到刚好放下（不超出页面）。
+ *
+ * 只在"区域文字里出现公式"时才向后端测量，普通区域不走这条路径。
+ */
+export async function autoGrowMathRegions(): Promise<void> {
+  if (!store.mathEnabled) return;
+  const hasFormula = store.regions.some((r) => {
+    const t = `${r.text}\n${r.paragraphs?.map((p) => p.text).join("\n") ?? ""}`;
+    return t.includes("$") || t.includes("\\(") || t.includes("\\[");
+  });
+  if (!hasFormula) return;
+  try {
+    const list = await api.measureRegions(buildParams());
+    let changed = false;
+    for (const m of list) {
+      const r = store.regions[m.index];
+      if (!r) continue;
+      const needed = Math.ceil(m.neededH) + 2;
+      if (needed > r.h) {
+        const cap = store.bgNatH > 0 ? Math.max(1, store.bgNatH - r.y) : needed;
+        r.h = Math.min(needed, cap);
+        changed = true;
+      }
+    }
+    if (changed) {
+      store.status = "已按公式高度自动撑高文字区域";
+      scheduleRender();
+    }
+  } catch {
+    // 撑高失败不影响主流程：区域保持原高度，墨迹按原规则裁剪
+  }
 }
 
 /** 对话框内选择打印字体。 */
