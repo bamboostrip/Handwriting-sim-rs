@@ -3,7 +3,7 @@
 本文说明如何让 AI Agent 或脚本在**无 GUI**的情况下调用手写模拟器的生成、导出与文档导入能力。
 
 - 协议：**MCP（stdio）** 优先，另有等价的 **CLI**。
-- 平台：Windows / macOS / Linux（文档底图导入依赖 pdfium；docx 转 PDF 还依赖 Word 或 LibreOffice，见 §6）。
+- 平台：Windows / macOS / Linux（文档底图导入依赖 pdfium；docx 转 PDF 还依赖 Word 或 LibreOffice，见 §7）。
 - 权限：所有读写都限制在启动时显式授权的根目录内，默认不覆盖已有文件。
 
 ## 1. 架构
@@ -51,8 +51,13 @@ MCP 客户端配置示例见 [`examples/agent/mcp-config.example.json`](../examp
 - 参数对象里的文件路径同样检查：`fontPath`、`backgroundPath`、`backgroundPages`、`roles[].fontPath`、
   `regions[].fontPath`、`paragraphs[].runs[].style.fontPath` 都必须落在读根内。
 - 路径先规范化（`canonicalize`）：`..`、符号链接都按真实目标判断，逃不出根目录。
-- 已存在的输出文件默认拒绝覆盖，需 `--overwrite`（MCP 参数 `overwrite=true` 由启动参数控制）。
+- 已存在的输出文件默认拒绝覆盖，需启动时加 `--overwrite`。
 - 输出目录不存在时会在写根内自动创建；输出**文件**的父目录必须已存在。
+- 批量产物（`export_png`、`import_document`）在未加 `--overwrite` 时要求输出目录为空
+  （引擎会直接覆盖/清理同名页图）。
+- 权限检查与真正写入之间存在极小的 TOCTOU 窗口；面向本地可信 Agent，不做文件句柄级锁定。
+- `--params` 指向的参数文件本身是配置输入，按命令行给的路径直接读取；
+  参数对象里引用的字体、背景等资源才受读根限制。
 
 ## 4. 工具 / 命令
 
@@ -64,7 +69,7 @@ MCP 客户端配置示例见 [`examples/agent/mcp-config.example.json`](../examp
 | `export_png` | `export-png --params p.json --out DIR` | `params`, `outDir`, `seed?` | `0.png`… 文件列表 |
 | `export_pdf` | `export-pdf --params p.json --out FILE.pdf` | `params`, `outPath`, `seed?` | PDF 路径 |
 | `measure_regions` | `measure --params p.json` | `params`, `seed?` | 含公式区域所需高度 |
-| `import_docx` | `import-docx --input FILE.docx` | `inputPath`, `fontSize?` | 段落 + Word 公式报告 |
+| `import_docx` | `import-docx --input FILE.docx [--out-params p.json]` | `inputPath`, `fontSize?` | 段落 + Word 公式报告 |
 | `import_document` | `import-document --input FILE --out DIR` | `inputPath`, `outDir`, `extractRegions?` | 页面、区域、OMML 计数 |
 | `list_fonts` | `list-fonts` | — | 系统字体列表 |
 
@@ -100,15 +105,16 @@ CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路�
 手动等价步骤：
 
 ```powershell
-# 1) 导入 Word 正文
-cargo run -p handwrite-sim-cli -- import-docx --input D:\docs\作业.docx --allow-read D:\docs
+# 1) 导入 Word 正文，并写出一份可用的参数文件
+cargo run -p handwrite-sim-cli -- import-docx --input D:\docs\作业.docx `
+  --font C:\Windows\Fonts\simkai.ttf --background backgrounds\A4纯白.webp `
+  --out-params D:\agent-out\params.json `
+  --allow-read D:\docs --allow-write D:\agent-out
 
-# 2) 用返回的 paragraphs 填空 params.json 的 paragraphs（并填 fontPath/backgroundPath）
-
-# 3) 渲染预览与 PDF
-cargo run -p handwrite-sim-cli -- render --params params.json --out D:\agent-out\preview `
+# 2) 渲染预览与 PDF（参数里引用的字体/背景目录要加入读根）
+cargo run -p handwrite-sim-cli -- render --params D:\agent-out\params.json --out D:\agent-out\preview `
   --allow-read C:\Windows\Fonts --allow-read backgrounds --allow-write D:\agent-out
-cargo run -p handwrite-sim-cli -- export-pdf --params params.json --out D:\agent-out\out.pdf `
+cargo run -p handwrite-sim-cli -- export-pdf --params D:\agent-out\params.json --out D:\agent-out\out.pdf `
   --allow-read C:\Windows\Fonts --allow-read backgrounds --allow-write D:\agent-out
 ```
 
@@ -118,6 +124,7 @@ cargo run -p handwrite-sim-cli -- export-pdf --params params.json --out D:\agent
 - **导入文档底图**：PDF 栅格化需要运行时的 `pdfium` 动态库（exe 旁或系统 PATH）；
   docx 转 PDF 需要本机 Word（Windows）或 LibreOffice。缺少时返回明确错误，服务本身照常运行。
 - **超时**：MCP 服务每次工具调用默认 120 秒超时（`--timeout-secs` 调整）；超时返回错误结果，不阻塞后续请求。
+  超时只放弃等待，已经开始的渲染线程不会被强制终止（本地进程，由客户端自行退出）。
 - **输出尺寸**：预览是按页面尺寸的 PNG，A4 300 DPI 时单页可达 4096×5783，注意磁盘与传输体积。
 - **字体**：Agent 必须给出字体文件的绝对路径，并把它所在目录加入 `--allow-read`。
 

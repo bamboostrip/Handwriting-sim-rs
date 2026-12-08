@@ -175,6 +175,24 @@ fn within_any(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
+/// 批量产物目录：不允许覆盖时要求目录为空（引擎会直接覆盖同名文件）。
+fn ensure_dir_usable(policy: &FilePolicy, dir: &Path) -> Result<(), String> {
+    if policy.overwrite() {
+        return Ok(());
+    }
+    let non_empty = std::fs::read_dir(dir)
+        .map_err(|e| format!("读取输出目录失败 {dir:?}：{e}"))?
+        .next()
+        .is_some();
+    if non_empty {
+        return Err(format!(
+            "输出目录非空（加 --overwrite 或 overwrite=true 才允许覆盖）：{}",
+            user_path(dir)
+        ));
+    }
+    Ok(())
+}
+
 /// 把 Windows 规范化路径前缀（`\\?\`）还原成用户熟悉的形式。
 fn user_path(p: &Path) -> String {
     let s = p.to_string_lossy();
@@ -292,6 +310,13 @@ fn check_params_files(policy: &FilePolicy, p: &UiParams) -> Result<(), String> {
     }
     for region in &p.regions {
         check(policy, &region.font_path)?;
+        for para in &region.paragraphs {
+            for run in &para.runs {
+                if let Some(font) = &run.style.font_path {
+                    check(policy, font)?;
+                }
+            }
+        }
     }
     for para in &p.paragraphs {
         for run in &para.runs {
@@ -360,18 +385,7 @@ pub fn export_png(
     let hp = checked_params(params)?;
     let dir = policy.write_dir(out_dir)?;
     // engine::export 会直接覆盖同名文件：不允许覆盖时要求目录为空。
-    if !policy.overwrite() {
-        let non_empty = std::fs::read_dir(&dir)
-            .map_err(|e| format!("读取输出目录失败 {dir:?}：{e}"))?
-            .next()
-            .is_some();
-        if non_empty {
-            return Err(format!(
-                "输出目录非空（加 --overwrite 或 overwrite=true 才允许覆盖）：{}",
-                user_path(&dir)
-            ));
-        }
-    }
+    ensure_dir_usable(policy, &dir)?;
     let files = engine::export(&hp, &dir, seed).map_err(|e| e.to_string())?;
     Ok(ExportOutput {
         files: files.iter().map(|f| user_path(f)).collect(),
@@ -435,6 +449,8 @@ pub fn import_document(
 ) -> Result<DocumentOutput, String> {
     let path = policy.read_path(path)?;
     let dir = policy.write_dir(out_dir)?;
+    // 底图导入会清理/覆盖同前缀的旧页图：不允许覆盖时要求目录为空。
+    ensure_dir_usable(policy, &dir)?;
     let omml_count = if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
@@ -530,6 +546,17 @@ mod tests {
             ..UiParams::default()
         };
         check_params_files(&policy, &p).unwrap();
+    }
+
+    #[test]
+    fn batch_output_dir_must_be_empty_without_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = temp_policy(dir.path(), false);
+        ensure_dir_usable(&policy, dir.path()).unwrap();
+        std::fs::write(dir.path().join("x.png"), b"x").unwrap();
+        assert!(ensure_dir_usable(&policy, dir.path()).is_err());
+        let policy = temp_policy(dir.path(), true);
+        ensure_dir_usable(&policy, dir.path()).unwrap();
     }
 
     #[test]

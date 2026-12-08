@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  端到端 Agent 示例：导入 Word 文档 → 合并参数 → 渲染预览 → 导出 PDF。
+  端到端 Agent 示例：导入 Word 文档 → 生成参数文件 → 渲染预览 → 导出 PDF。
 
 .EXAMPLE
   .\run-example.ps1 -Font C:\Windows\Fonts\simkai.ttf -Docx D:\docs\作业.docx -Out D:\agent-out
@@ -16,7 +16,10 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $outDir = (New-Item -ItemType Directory -Force -Path $Out).FullName
 $fontDir = (Resolve-Path (Split-Path -Parent $Font)).Path
 $docDir = (Resolve-Path (Split-Path -Parent $Docx)).Path
-$background = (Resolve-Path (Join-Path $repo "backgrounds\A4纯白.webp")).Path
+$bgDir = (Join-Path $repo "backgrounds")
+$background = (Resolve-Path (Join-Path $bgDir "A4纯白.webp")).Path
+$font = (Resolve-Path $Font).Path
+$docx = (Resolve-Path $Docx).Path
 
 function Invoke-Cli {
     param([string[]]$CliArgs)
@@ -24,30 +27,23 @@ function Invoke-Cli {
     if ($LASTEXITCODE -ne 0) { throw "CLI 失败（退出码 $LASTEXITCODE）" }
 }
 
-# 1) 导入 Word 正文（文字路径）
-$importJson = Invoke-Cli -CliArgs @(
-    "import-docx", "--input", (Resolve-Path $Docx).Path,
-    "--allow-read", $docDir
-)
-$import = $importJson | ConvertFrom-Json
+# 1) 导入 Word 正文，并直接写出一份可用的参数文件（--out-params）
+$paramsPath = Join-Path $outDir "params.json"
+Invoke-Cli -CliArgs @(
+    "import-docx", "--input", $docx,
+    "--font", $font, "--background", $background,
+    "--out-params", $paramsPath,
+    "--allow-read", $docDir,
+    "--allow-write", $outDir
+) | Out-Null
 
-# 2) 合并参数：文档段落 + 字体 + 背景
-$params = Get-Content (Join-Path $PSScriptRoot "params.example.json") -Raw | ConvertFrom-Json
-$params.fontPath = (Resolve-Path $Font).Path
-$params.backgroundPath = $background
-$params.text = ""
-$params.paragraphs = $import.paragraphs
-$tmpParams = Join-Path $outDir "params.json"
-[System.IO.File]::WriteAllText($tmpParams, ($params | ConvertTo-Json -Depth 20))
-
+# 2) 渲染预览 + 导出 PDF
 $policy = @(
     "--allow-read", $fontDir,
-    "--allow-read", (Join-Path $repo "backgrounds"),
+    "--allow-read", $bgDir,
     "--allow-write", $outDir
 )
-
-# 3) 渲染预览 + 导出 PDF
-Invoke-Cli -CliArgs (@("render", "--params", $tmpParams, "--out", (Join-Path $outDir "preview")) + $policy)
-Invoke-Cli -CliArgs (@("export-pdf", "--params", $tmpParams, "--out", (Join-Path $outDir "out.pdf")) + $policy)
+Invoke-Cli -CliArgs (@("render", "--params", $paramsPath, "--out", (Join-Path $outDir "preview")) + $policy)
+Invoke-Cli -CliArgs (@("export-pdf", "--params", $paramsPath, "--out", (Join-Path $outDir "out.pdf")) + $policy)
 
 Write-Host "完成：$outDir"

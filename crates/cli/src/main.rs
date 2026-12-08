@@ -33,6 +33,7 @@ const USAGE: &str = "\
   --seed <整数>                    渲染随机种子（默认 0）
   --font <路径>                    覆盖参数里的 fontPath
   --background <路径>              覆盖参数里的 backgroundPath
+  --out-params <文件>              import-docx 时额外写出一份可直接使用的 UiParams
   --font-size <数值>               import-docx 的渲染字号（默认 36）
   --extract-regions                import-document 时识别高亮填空区域（默认）
   --no-extract-regions             import-document 时只出底图
@@ -68,6 +69,7 @@ struct Options {
     font_size: f32,
     font: Option<String>,
     background: Option<String>,
+    out_params: Option<String>,
     extract_regions: bool,
     overwrite: bool,
     allow_read: Vec<PathBuf>,
@@ -98,6 +100,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--font" => o.font = Some(next(&mut it, arg)?),
             "--background" => o.background = Some(next(&mut it, arg)?),
+            "--out-params" => o.out_params = Some(next(&mut it, arg)?),
             "--extract-regions" => o.extract_regions = true,
             "--no-extract-regions" => o.extract_regions = false,
             "--overwrite" => o.overwrite = true,
@@ -188,8 +191,23 @@ pub fn run(args: &[String]) -> Result<serde_json::Value, String> {
         }
         "import-docx" => {
             let input = required(o.input.as_ref(), "--input")?;
-            serde_json::to_value(agent::import_docx(&policy, input, o.font_size)?)
-                .map_err(|e| e.to_string())
+            let out = agent::import_docx(&policy, input, o.font_size)?;
+            if let Some(params_path) = &o.out_params {
+                // 顺手写出一份可直接给 render / export-pdf 用的 UiParams，
+                // 省得调用方自己拼 JSON（也避开 PowerShell JSON 往返的数组坍缩坑）。
+                let p = UiParams {
+                    font_path: o.font.clone().unwrap_or_default(),
+                    background_path: o.background.clone().unwrap_or_default(),
+                    text: String::new(),
+                    paragraphs: out.paragraphs.clone(),
+                    ..UiParams::default()
+                };
+                let path = policy.write_file(params_path)?;
+                let bytes = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("写入参数文件失败 {}：{e}", path.display()))?;
+            }
+            serde_json::to_value(out).map_err(|e| e.to_string())
         }
         "import-document" => {
             let input = required(o.input.as_ref(), "--input")?;
@@ -227,6 +245,12 @@ mod tests {
         assert!(o.overwrite);
         assert_eq!(o.allow_write, vec![PathBuf::from("out")]);
         assert_eq!(o.allow_read, vec![PathBuf::from("in")]);
+    }
+
+    #[test]
+    fn parses_out_params() {
+        let o = parse(&args("import-docx --input a.docx --out-params p.json")).unwrap();
+        assert_eq!(o.out_params.as_deref(), Some("p.json"));
     }
 
     #[test]
