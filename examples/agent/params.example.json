@@ -1,0 +1,7 @@
+{
+  "fontPath": "",
+  "backgroundPath": "",
+  "text": "Agent 示例：行内公式 $\\frac{a}{b}$ 与文字混排。",
+  "fontSize": 36,
+  "lineSpacing": 48
+}

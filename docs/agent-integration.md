@@ -1,0 +1,130 @@
+# Agent 接入（MCP / CLI）
+
+本文说明如何让 AI Agent 或脚本在**无 GUI**的情况下调用手写模拟器的生成、导出与文档导入能力。
+
+- 协议：**MCP（stdio）** 优先，另有等价的 **CLI**。
+- 平台：Windows / macOS / Linux（文档底图导入依赖 pdfium；docx 转 PDF 还依赖 Word 或 LibreOffice，见 §6）。
+- 权限：所有读写都限制在启动时显式授权的根目录内，默认不覆盖已有文件。
+
+## 1. 架构
+
+```
+crates/core   纯 Rust 渲染引擎（无 GUI）
+crates/api    共享接口层：UiParams、系统字体、文件权限、Agent 操作
+crates/cli    handwrite-sim-cli（命令行）
+crates/mcp    handwrite-sim-mcp（MCP stdio 服务）
+src-tauri     桌面应用（Tauri）——新增接口不影响它
+```
+
+CLI 与 MCP 都只是 `handwrite_sim_api::agent` 的薄包装，**不复制任何笔迹/排版逻辑**。
+
+## 2. 启动
+
+```powershell
+# CLI
+cargo run -p handwrite-sim-cli -- capabilities
+cargo run -p handwrite-sim-cli -- list-fonts
+
+# MCP（stdio，直接给 Agent 客户端启动）
+cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-out
+```
+
+MCP 客户端配置示例见 [`examples/agent/mcp-config.example.json`](../examples/agent/mcp-config.example.json)：
+
+```json
+{
+  "mcpServers": {
+    "handwrite-sim": {
+      "command": "D:\\path\\to\\handwrite-sim-mcp.exe",
+      "args": ["--allow-read", "D:\\docs", "--allow-write", "D:\\agent-out"]
+    }
+  }
+}
+```
+
+服务实现的 MCP 方法：`initialize`、`ping`、`tools/list`、`tools/call`；消息为每行一条 JSON-RPC 2.0。
+
+## 3. 权限模型
+
+- `--allow-read <目录>` / `--allow-write <目录>` 可重复；两个都不给时默认当前工作目录。
+- 只给 `--allow-read` 时**不**允许写入；反之亦然。最小权限，不隐式放大。
+- 参数对象里的文件路径同样检查：`fontPath`、`backgroundPath`、`backgroundPages`、`roles[].fontPath`、
+  `regions[].fontPath`、`paragraphs[].runs[].style.fontPath` 都必须落在读根内。
+- 路径先规范化（`canonicalize`）：`..`、符号链接都按真实目标判断，逃不出根目录。
+- 已存在的输出文件默认拒绝覆盖，需 `--overwrite`（MCP 参数 `overwrite=true` 由启动参数控制）。
+- 输出目录不存在时会在写根内自动创建；输出**文件**的父目录必须已存在。
+
+## 4. 工具 / 命令
+
+| MCP 工具 | CLI 子命令 | 输入 | 输出 |
+|---|---|---|---|
+| `capabilities` | `capabilities` | — | 版本、平台、操作列表 |
+| `validate_params` | `validate --params p.json` | `params` | 规范化后的 UiParams |
+| `render_preview` | `render --params p.json --out DIR` | `params`, `outDir`, `seed?` | 每页 PNG 路径/尺寸 + 公式诊断 |
+| `export_png` | `export-png --params p.json --out DIR` | `params`, `outDir`, `seed?` | `0.png`… 文件列表 |
+| `export_pdf` | `export-pdf --params p.json --out FILE.pdf` | `params`, `outPath`, `seed?` | PDF 路径 |
+| `measure_regions` | `measure --params p.json` | `params`, `seed?` | 含公式区域所需高度 |
+| `import_docx` | `import-docx --input FILE.docx` | `inputPath`, `fontSize?` | 段落 + Word 公式报告 |
+| `import_document` | `import-document --input FILE --out DIR` | `inputPath`, `outDir`, `extractRegions?` | 页面、区域、OMML 计数 |
+| `list_fonts` | `list-fonts` | — | 系统字体列表 |
+
+CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路径；`--params -` 从标准输入读参数。
+
+## 5. 参数格式
+
+`params` 与桌面端 `UiParams` 完全同构（camelCase JSON），见 [`examples/agent/params.example.json`](../examples/agent/params.example.json)：
+
+```json
+{
+  "fontPath": "C:/Windows/Fonts/simkai.ttf",
+  "backgroundPath": "backgrounds/A4纯白.webp",
+  "text": "行内公式 $\\frac{a}{b}$ 与文字混排。",
+  "fontSize": 36,
+  "lineSpacing": 48
+}
+```
+
+缺省字段回落到 UiParams 默认值。`fontPath` 与背景是必需的（引擎校验会给出中文错误）。
+
+## 6. 端到端示例
+
+[`examples/agent/run-example.ps1`](../examples/agent/run-example.ps1) 覆盖「导入 Word → 合并参数 → 渲染 → 导出 PDF」：
+
+```powershell
+.\examples\agent\run-example.ps1 `
+  -Font C:\Windows\Fonts\simkai.ttf `
+  -Docx D:\docs\作业.docx `
+  -Out D:\agent-out
+```
+
+手动等价步骤：
+
+```powershell
+# 1) 导入 Word 正文
+cargo run -p handwrite-sim-cli -- import-docx --input D:\docs\作业.docx --allow-read D:\docs
+
+# 2) 用返回的 paragraphs 填空 params.json 的 paragraphs（并填 fontPath/backgroundPath）
+
+# 3) 渲染预览与 PDF
+cargo run -p handwrite-sim-cli -- render --params params.json --out D:\agent-out\preview `
+  --allow-read C:\Windows\Fonts --allow-read backgrounds --allow-write D:\agent-out
+cargo run -p handwrite-sim-cli -- export-pdf --params params.json --out D:\agent-out\out.pdf `
+  --allow-read C:\Windows\Fonts --allow-read backgrounds --allow-write D:\agent-out
+```
+
+## 7. 平台与限制
+
+- **无状态**：每次调用带完整参数；没有跨调用的会话状态。
+- **导入文档底图**：PDF 栅格化需要运行时的 `pdfium` 动态库（exe 旁或系统 PATH）；
+  docx 转 PDF 需要本机 Word（Windows）或 LibreOffice。缺少时返回明确错误，服务本身照常运行。
+- **超时**：MCP 服务每次工具调用默认 120 秒超时（`--timeout-secs` 调整）；超时返回错误结果，不阻塞后续请求。
+- **输出尺寸**：预览是按页面尺寸的 PNG，A4 300 DPI 时单页可达 4096×5783，注意磁盘与传输体积。
+- **字体**：Agent 必须给出字体文件的绝对路径，并把它所在目录加入 `--allow-read`。
+
+## 8. 测试
+
+```powershell
+cargo nextest run -p handwrite-sim-api -p handwrite-sim-cli -p handwrite-sim-mcp
+```
+
+此外 `cargo nextest run --workspace` 覆盖桌面端回归。

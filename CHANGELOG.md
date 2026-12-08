@@ -12,6 +12,13 @@
 
 ### Added
 
+- **Agent 接入（MCP / CLI，issue #11）**：
+  - 新增 `crates/api`（`handwrite-sim-api`）：把 UiParams、系统字体与参数校验从 Tauri 壳抽出，桌面端 / CLI / MCP 共用一套。
+  - 新增 `handwrite-sim-cli`：`capabilities / validate / render / export-png / export-pdf / measure / import-docx / import-document / list-fonts`。
+  - 新增 `handwrite-sim-mcp`：stdio MCP 服务（`initialize / ping / tools/list / tools/call`），工具与 CLI 一一对应。
+  - 文件权限：读写限制在 `--allow-read` / `--allow-write` 根目录（含参数对象里的字体/背景路径），路径规范化防符号链接逃逸，默认不覆盖；MCP 工具调用有超时。
+  - 文档与示例：`docs/agent-integration.md`、`examples/agent/`（MCP 配置、参数样例、端到端 PowerShell 脚本）。
+
 - **Word 公式（OMML）导入**：导入 docx 时把 Word / WPS 公式编辑器写出的 OMML 转成 LaTeX（行内 `$…$` / 独立 `$$…$$`），
   直接进入公式管线，不再拍平成 `求-b2a的值`。覆盖分式、上下标、根式、定界符、矩阵、方程组、重音、上下划线、
   大括号、上下限、函数名、n 元算符与常用样式；转换结果经过单行/去空白/拆双花括号/长度上限/RaTeX 解析自检，

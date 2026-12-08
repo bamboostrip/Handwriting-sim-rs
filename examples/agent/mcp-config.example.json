@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "handwrite-sim": {
+      "command": "D:\\path\\to\\handwrite-sim-mcp.exe",
+      "args": [
+        "--allow-read",
+        "D:\\docs",
+        "--allow-read",
+        "C:\\Windows\\Fonts",
+        "--allow-write",
+        "D:\\agent-out",
+        "--timeout-secs",
+        "120"
+      ]
+    }
+  }
+}

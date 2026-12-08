@@ -93,6 +93,7 @@ Windows 本地一键打包：`pwsh scripts/package-win.ps1`。
   含公式的区域会自动撑高；写错的公式原样显示源码并在预览顶部提示，不拖垮整篇渲染；
   高级参数里可关掉「识别 `$…$` 公式」开关
 - **导入 docx**：自动解析段落对齐方式与首行缩进（沿样式链继承）；Word / WPS 公式编辑器写出的公式（OMML）自动转成 LaTeX 手写公式，导入后提示转换/占位统计；若文档带有高亮，导入时可选「全文手写模式」（忽略全部高亮整篇手写）或「打印/手写混排」（高亮文字手写、未高亮文字保留打印体）
+- **Agent 接入（MCP / CLI）**：`handwrite-sim-mcp` 提供 stdio MCP 服务，`handwrite-sim-cli` 提供等价命令行；可无 GUI 调用预览渲染、PNG/PDF 导出、区域高度测量、Word 正文与文档底图导入。文件读写限制在 `--allow-read` / `--allow-write` 授权目录内，默认不覆盖已有文件（见 [docs/agent-integration.md](docs/agent-integration.md)）
 - **划选标记与笔迹角色**：正文编辑器中划选文字后一键设为打印体 / 手写角色 / 清除标记（恢复默认手写）；Word 中首次出现的高亮自动映射为手写角色 1，次出现映射为手写角色 2
 - **字体 / 背景选择**：字体支持 `.ttf` `.ttc` `.otf`；背景支持 `.png` `.jpg` `.jpeg` `.webp` `.bmp`
 - **文字颜色**：`#RRGGBB` 十六进制颜色值
