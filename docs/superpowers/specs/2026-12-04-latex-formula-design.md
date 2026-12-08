@@ -517,9 +517,14 @@ pub(crate) fn stroke_coverage(
 4. **行高补偿**（放置循环之后的一遍后处理）。从 `placed` 里算每行的超出量：
 
    ```
+   # 独立公式（$$…$$）：
    above[k] = max(0, 公式高 × em − 字体 ascent)
    below[k] = max(0, 公式深 × em − 字体 descent)
    final_y[k] = y[k] + Σ(j<k) (above[j] + below[j]) + above[k]
+
+   # 正文里的行内公式（$…$）：基线必须不动（否则整行被往下推、与信纸横线错位），
+   # 所以 above 恒为 0；公式先缩到行盒内（下限 0.6），剩余深度才计入 below。
+   # 独立公式与文字区域（MathCtx.region = Some）保持上面的完整撑高。
    ```
 
    绘制阶段用 `final_y[k]`；画布高度加上总的超出量。不含公式的段落里所有 `above` / `below` 为 0，`final_y` 就是 `y`。

@@ -107,6 +107,9 @@ pub struct MathCtx<'a> {
 /// 公式在 `ResolvedChar` 里的占位字符（U+FFFC OBJECT REPLACEMENT CHARACTER）。
 const MATH_PLACEHOLDER: char = '\u{FFFC}';
 
+/// 行内公式为不撑高行距而缩小的下限（与 `math_render::MIN_SCALE` 同值）。
+const INLINE_MATH_MIN_SCALE: f64 = 0.6;
+
 /// 一页排版结果，包含该页所有样式分层。
 #[derive(Debug, Clone)]
 pub struct StyledPage {
@@ -537,6 +540,9 @@ pub fn layout_paragraph_styled_with_math<'f>(
 
     let width_f = width as f32;
     let mut math = math;
+    // 文字区域是自由盒子（有自动撑高），保持"公式撑高行距"的旧行为；
+    // 正文要贴合信纸横线，行内公式不改变行距（见下方行高补偿与缩放）。
+    let in_region = math.as_deref().is_some_and(|c| c.region.is_some());
     let line_spacing = params.total_line_spacing();
     let end_chars = params.end_chars.as_str();
     let start_chars = params.start_chars.as_str();
@@ -762,6 +768,28 @@ pub fn layout_paragraph_styled_with_math<'f>(
                         }
                     }
                 }
+                // 行内公式不改变行距：先缩到行盒（字体 ascent/descent）内，
+                // 缩到下限仍放不下才让该行撑高。独立公式（$$…$$）与文字区域保持撑高。
+                if !plan.display && !in_region {
+                    let need_h = chosen.height as f32 * em;
+                    let need_d = chosen.depth as f32 * em;
+                    let mut k = 1.0f32;
+                    if need_h > 0.0 {
+                        k = k.min(sc.font.ascent(em) / need_h);
+                    }
+                    if need_d > 0.0 {
+                        k = k.min(sc.font.descent(em) / need_d);
+                    }
+                    let k = f64::from(k.clamp(INLINE_MATH_MIN_SCALE as f32, 1.0));
+                    if k < 1.0 {
+                        let scaled = Arc::make_mut(&mut chosen);
+                        scaled.scale *= k;
+                        scaled.width *= k;
+                        scaled.height *= k;
+                        scaled.depth *= k;
+                        plan_w = scaled.width as f32 * em;
+                    }
+                }
                 placed.push(Placed {
                     ch: MATH_PLACEHOLDER,
                     correct_ch: MATH_PLACEHOLDER,
@@ -903,7 +931,9 @@ pub fn layout_paragraph_styled_with_math<'f>(
         None
     };
 
-    // 公式行高补偿（§5.6 第 4 点）：公式撑高的部分逐行累计，后续行整体下移。
+    // 公式行高补偿（§5.6 第 4 点）：
+    // - 行内公式只向下扩展，公式行基线保持不动（否则整行被往下推、和信纸横线错位）；
+    // - 独立公式（$$…$$）本来就要占满整行，仍按上下撑高处理。
     let has_math = placed.iter().any(|p| p.math.is_some());
     let mut above = vec![0.0f32; line_ys.len()];
     let mut below = vec![0.0f32; line_ys.len()];
@@ -911,9 +941,11 @@ pub fn layout_paragraph_styled_with_math<'f>(
         for item in &placed {
             if let Some(plan) = &item.math {
                 let em = item.size;
-                let a = (plan.height as f32 * em - item.font.ascent(em)).max(0.0);
+                if plan.display || in_region {
+                    let a = (plan.height as f32 * em - item.font.ascent(em)).max(0.0);
+                    above[item.line] = above[item.line].max(a);
+                }
                 let d = (plan.depth as f32 * em - item.font.descent(em)).max(0.0);
-                above[item.line] = above[item.line].max(a);
                 below[item.line] = below[item.line].max(d);
             }
         }
@@ -2097,9 +2129,9 @@ mod tests {
         assert!(ctx.diag.is_empty(), "普通文字不应产生公式诊断");
     }
 
-    /// 行内公式 = 一个不可拆盒子：有墨迹，且该行被撑高（advance > line_spacing）。
+    /// 行内公式 = 一个不可拆盒子：有墨迹，且不把公式行往下推（行距保持设置值）。
     #[test]
-    fn inline_formula_is_one_box_and_raises_line() {
+    fn inline_formula_is_one_box_and_keeps_line_pitch() {
         let Some(path) = system_font() else {
             eprintln!("跳过：未找到系统 CJK 字体");
             return;
@@ -2107,7 +2139,7 @@ mod tests {
         let font = FontFace::load(&path, 36.0).unwrap();
         let p = plain_params();
         let mut ctx = math_ctx();
-        let text = r"公式 $x^2 + \frac{a}{b} = 0$ 结束";
+        let text = "第一行文字\n公式 $x^2 + \\frac{a}{b} = 0$ 结束";
         let lines = layout_paragraph_styled_with_math(
             &p,
             &font,
@@ -2123,10 +2155,18 @@ mod tests {
             lines.iter().any(|l| l.mask.is_some()),
             "公式应产生墨迹"
         );
-        let max_advance = lines.iter().map(|l| l.advance).fold(0.0f32, f32::max);
+        // 公式在第二行：第一行到第二行的间距必须还是设置的行距（公式行不下移）。
+        let first_pitch = lines[0].advance;
         assert!(
-            max_advance > p.total_line_spacing() + 1.0,
-            "含分式的行应被撑高：{max_advance}"
+            (first_pitch - p.total_line_spacing()).abs() < 0.01,
+            "公式行不应把基线往下推：{first_pitch} vs {}",
+            p.total_line_spacing()
+        );
+        // 公式深度可能让最后一行略微扩展，但不应是整行撑高。
+        let last_advance = lines.last().unwrap().advance;
+        assert!(
+            last_advance < p.total_line_spacing() + 0.25 * p.font_size,
+            "公式行不应大幅撑高：{last_advance}"
         );
     }
 
