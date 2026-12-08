@@ -209,7 +209,13 @@ fn parse_tree(xml: &str) -> Result<Node, ()> {
 }
 
 fn push_text(stack: &mut [Node], text: String) -> Result<(), ()> {
-    stack.last_mut().ok_or(())?.children.push(Child::Text(text));
+    let parent = stack.last_mut().ok_or(())?;
+    // 元素之间的缩进/换行是 XML 格式化，不是公式内容（OMML 的文字只在 m:t 里）。
+    // m:t 内的空白必须保留（xml:space="preserve"）。
+    if parent.name != "t" && text.chars().all(char::is_whitespace) {
+        return Ok(());
+    }
+    parent.children.push(Child::Text(text));
     Ok(())
 }
 
@@ -309,7 +315,13 @@ impl Converter {
                 escape_text(&text)
             }
             // Word 会往公式里塞的零内容标记：不是结构，不算未知。
-            "bookmarkStart" | "bookmarkEnd" | "proofErr" | "lastRenderedPageBreak" => String::new(),
+            "bookmarkStart" | "bookmarkEnd" | "proofErr" | "lastRenderedPageBreak"
+            | "permStart" | "permEnd" | "commentRangeStart" | "commentRangeEnd"
+            | "commentReference" => String::new(),
+            // 修订/内容控件等透明包装：直接取内容。
+            "ins" | "del" | "moveFrom" | "moveTo" | "sdt" | "sdtContent" | "smartTag" | "customXml" => {
+                self.convert_children(node)
+            }
             "f" => {
                 let num = self.group(node, "num");
                 let den = self.group(node, "den");
@@ -469,10 +481,11 @@ impl Converter {
     }
 
     fn convert_nary(&mut self, node: &Node) -> String {
-        let chr = self
-            .prop_val(node, "naryPr", "chr", "val")
-            .and_then(|v| v.chars().next())
-            .unwrap_or('∫');
+        // 缺省 nary 字符是积分号；显式空串表示不画算符。
+        let chr = match self.prop_val(node, "naryPr", "chr", "val") {
+            Some(v) => v.chars().next(),
+            None => Some('∫'),
+        };
         let lim_loc = self.prop_val(node, "naryPr", "limLoc", "val");
         let sub_hidden = on_off(self.prop_val(node, "naryPr", "subHide", "val"));
         let sup_hidden = on_off(self.prop_val(node, "naryPr", "supHide", "val"));
@@ -480,10 +493,17 @@ impl Converter {
         let sup = if sup_hidden { String::new() } else { self.group(node, "sup") };
         let e = self.group(node, "e");
 
-        let mut out = match nary_cmd(chr) {
-            Some(cmd) => cmd.to_string(),
-            None => chr.to_string(),
+        let mut out = match chr {
+            Some(chr) => match nary_cmd(chr) {
+                Some(cmd) => cmd.to_string(),
+                None => chr.to_string(),
+            },
+            None => String::new(),
         };
+        if out.is_empty() && (!sub.is_empty() || !sup.is_empty()) {
+            // 没有算符时给上下标一个空底数，避免 `_{a}` 这种非法写法。
+            out.push_str("{}");
+        }
         if lim_loc == Some("undOvr") {
             out.push_str(r"\limits");
         }
@@ -641,8 +661,7 @@ fn operator_cmd(name: &str) -> Option<&'static str> {
 /// 文本转义：特殊字符 + 常用 Unicode 数学符号。
 fn escape_text(s: &str) -> String {
     let mut out = String::new();
-    let mut iter = s.chars().peekable();
-    while let Some(ch) = iter.next() {
+    for ch in s.chars() {
         match ch {
             '\r' | '\n' | '\t' => out.push(' '),
             // 数学模式会吞空格；`~` 是单个字符，不会有"结尾反斜杠"问题。
@@ -662,9 +681,10 @@ fn escape_text(s: &str) -> String {
             _ => match unicode_symbol(ch) {
                 Some(cmd) => {
                     out.push_str(cmd);
-                    // 控制词后紧跟字母会被吞进命令名（\alphax），补一个空格；
+                    // 控制词后必须能结束：下一个字符可能是别的 m:r 里的字母
+                    // （\alpha + x 拼成 \alphax），所以只要命令名以字母结尾就补空格。
                     // 数学模式里空格无语义。
-                    if iter.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                    if cmd.chars().last().is_some_and(|c| c.is_ascii_alphabetic()) {
                         out.push(' ');
                     }
                 }
@@ -800,7 +820,7 @@ fn delim_char(raw: &str, _left: bool) -> String {
         '}' => r"\}".to_string(),
         '⟨' => r"\langle".to_string(),
         '⟩' => r"\rangle".to_string(),
-        '‖' => r"\|".to_string(),
+        '‖' => r"\Vert".to_string(),
         '⌊' => r"\lfloor".to_string(),
         '⌋' => r"\rfloor".to_string(),
         '⌈' => r"\lceil".to_string(),
@@ -928,6 +948,14 @@ mod tests {
                 r#"<m:d><m:dPr><m:begChr m:val="⌊"/><m:endChr m:val="⌋"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
                 r"\left\lfloor x\right\rfloor",
             ),
+            (
+                r#"<m:d><m:dPr><m:begChr m:val="‖"/><m:endChr m:val="‖"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
+                r"\left\Vert x\right\Vert",
+            ),
+            (
+                r#"<m:d><m:dPr><m:endChr m:val=""/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
+                r"\left(x\right.",
+            ),
         ];
         for (xml, expected) in cases {
             assert_eq!(latex(xml), expected);
@@ -1019,7 +1047,7 @@ mod tests {
 
     #[test]
     fn lim_low_uses_operator_command() {
-        assert_eq!(latex(CASES[17]), r"\lim_{x\to0}");
+        assert_eq!(latex(CASES[17]), r"\lim_{x\to 0}");
         assert_eq!(latex(CASES[18]), r"\underset{n}{f}");
     }
 
@@ -1047,10 +1075,23 @@ mod tests {
 
     #[test]
     fn text_escaping_and_spaces() {
-        assert_eq!(latex(CASES[31]), r"\alpha\le\beta");
+        assert_eq!(latex(CASES[31]), r"\alpha \le \beta");
         assert_eq!(latex(CASES[32]), "a~b");
         assert_eq!(latex(CASES[33]), r"50\%~\&~\$x\$");
         assert_eq!(latex(CASES[34]), "已知");
+    }
+
+    /// 命令名后接字母的坑跨 m:r 也存在（\alpha + x → \alphax）。
+    #[test]
+    fn symbol_command_is_separated_across_runs() {
+        let xml = r#"<m:r><m:t>α</m:t></m:r><m:r><m:t>x</m:t></m:r>"#;
+        assert_eq!(latex(xml), r"\alpha x");
+    }
+
+    #[test]
+    fn nary_with_empty_chr_has_no_operator() {
+        let xml = r#"<m:nary><m:naryPr><m:chr m:val=""/></m:naryPr><m:sub><m:r><m:t>a</m:t></m:r></m:sub><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>"#;
+        assert_eq!(latex(xml), r"{}_{a}{x}");
     }
 
     #[test]
@@ -1062,6 +1103,15 @@ mod tests {
     }
 
     /// `m:oMathPara` 的内部 XML 天然是多根的（`oMathParaPr` + 一个或多个 `oMath`）。
+    /// 格式化过的 XML（元素间缩进/换行）不得往公式里塞空格。
+    #[test]
+    fn pretty_printed_xml_ignores_formatting_whitespace() {
+        let xml = "\n  <m:f>\n    <m:num>\n      <m:r><m:t>x</m:t></m:r>\n    </m:num>\n    <m:den>\n      <m:r><m:t>2</m:t></m:r>\n    </m:den>\n  </m:f>\n";
+        assert_eq!(latex(xml), r"\frac{x}{2}");
+        // m:t 内的空白仍然保留。
+        assert_eq!(latex("<m:r><m:t>a b</m:t></m:r>"), "a~b");
+    }
+
     #[test]
     fn multi_root_fragment_is_supported() {
         let out = conv(r#"<m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"#);
@@ -1205,7 +1255,7 @@ mod tests {
         use crate::core::math_render::{plan, MathFonts};
 
         let fonts = MathFonts::global();
-        for ch in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~，。；：（）【】“”‘’、？！".chars() {
+        for ch in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~，。；：（）【】“”‘’、？！°′∞∑∫√".chars() {
             let xml = match ch {
                 '&' => "<m:r><m:t>&amp;</m:t></m:r>".to_string(),
                 '<' => "<m:r><m:t>&lt;</m:t></m:r>".to_string(),
