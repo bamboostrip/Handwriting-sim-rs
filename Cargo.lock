@@ -1835,6 +1835,7 @@ name = "handwrite-sim-mcp"
 version = "0.6.1"
 dependencies = [
  "handwrite-sim-api",
+ "image",
  "serde",
  "serde_json",
  "tempfile",

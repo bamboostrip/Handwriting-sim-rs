@@ -302,8 +302,30 @@ fn arg_params(args: &Value) -> Result<UiParams, String> {
     serde_json::from_value(value).map_err(|e| format!("params 解析失败：{e}"))
 }
 
-fn arg_seed(args: &Value, default: u64) -> u64 {
-    args.get("seed").and_then(Value::as_u64).unwrap_or(default)
+fn arg_seed(args: &Value, default: u64) -> Result<u64, String> {
+    match args.get("seed") {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_u64().ok_or_else(|| "seed 需要非负整数".to_string()),
+    }
+}
+
+fn arg_font_size(args: &Value) -> Result<f32, String> {
+    match args.get("fontSize") {
+        None | Some(Value::Null) => Ok(36.0),
+        Some(v) => v
+            .as_f64()
+            .map(|v| v as f32)
+            .ok_or_else(|| "fontSize 需要数值".to_string()),
+    }
+}
+
+fn arg_extract(args: &Value) -> Result<bool, String> {
+    match args.get("extractRegions") {
+        None | Some(Value::Null) => Ok(true),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "extractRegions 需要布尔值".to_string()),
+    }
 }
 
 /// 工具分发（与 CLI 子命令同源）。
@@ -319,34 +341,31 @@ fn call_tool(policy: &FilePolicy, name: &str, args: &Value, default_seed: u64) -
         "render_preview" => {
             let p = arg_params(args)?;
             let out = arg_str(args, "outDir")?;
-            agent::render_preview(policy, &p, &out, arg_seed(args, default_seed)).and_then(json_value)
+            agent::render_preview(policy, &p, &out, arg_seed(args, default_seed)?).and_then(json_value)
         }
         "export_png" => {
             let p = arg_params(args)?;
             let out = arg_str(args, "outDir")?;
-            agent::export_png(policy, &p, &out, arg_seed(args, default_seed)).and_then(json_value)
+            agent::export_png(policy, &p, &out, arg_seed(args, default_seed)?).and_then(json_value)
         }
         "export_pdf" => {
             let p = arg_params(args)?;
             let out = arg_str(args, "outPath")?;
-            agent::export_pdf(policy, &p, &out, arg_seed(args, default_seed)).and_then(json_value)
+            agent::export_pdf(policy, &p, &out, arg_seed(args, default_seed)?).and_then(json_value)
         }
         "measure_regions" => {
             let p = arg_params(args)?;
-            agent::measure_regions(policy, &p, arg_seed(args, default_seed)).and_then(json_value)
+            agent::measure_regions(policy, &p, arg_seed(args, default_seed)?).and_then(json_value)
         }
         "import_docx" => {
             let input = arg_str(args, "inputPath")?;
-            let font_size = args.get("fontSize").and_then(Value::as_f64).unwrap_or(36.0) as f32;
+            let font_size = arg_font_size(args)?;
             agent::import_docx(policy, &input, font_size).and_then(json_value)
         }
         "import_document" => {
             let input = arg_str(args, "inputPath")?;
             let out = arg_str(args, "outDir")?;
-            let extract = args
-                .get("extractRegions")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let extract = arg_extract(args)?;
             agent::import_document(policy, &input, &out, extract).and_then(json_value)
         }
         other => Err(format!("未知工具：{other}")),
@@ -481,18 +500,27 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let file = outside.path().join("x.docx");
         std::fs::write(&file, b"not a docx").unwrap();
-        let resp = call(
-            &server,
-            json!({
-                "jsonrpc":"2.0","id":6,"method":"tools/call",
-                "params":{"name":"import_docx","arguments":{"inputPath": file.to_string_lossy()}}
-            }),
-        );
-        assert_eq!(resp["result"]["isError"], true);
-        assert!(resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("拒绝读取"));
+        for (name, arguments) in [
+            ("import_docx", json!({"inputPath": file.to_string_lossy()})),
+            (
+                "import_document",
+                json!({"inputPath": file.to_string_lossy(), "outDir": dir.path()}),
+            ),
+        ] {
+            let resp = call(
+                &server,
+                json!({"jsonrpc":"2.0","id":6,"method":"tools/call",
+                       "params":{"name":name,"arguments":arguments}}),
+            );
+            assert_eq!(resp["result"]["isError"], true, "{name}: {resp}");
+            assert!(
+                resp["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("拒绝读取"),
+                "{name}: {resp}"
+            );
+        }
     }
 
     #[test]
@@ -501,5 +529,350 @@ mod tests {
         let server = test_server(dir.path());
         let resp = call(&server, json!({"jsonrpc":"2.0","id":7,"method":"nope"}));
         assert_eq!(resp["error"]["code"], -32601);
+    }
+
+    // ------------------------------------------------------------ 参数 / 权限 / 真实渲染
+
+    fn split_args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    fn font_path() -> Option<PathBuf> {
+        [
+            r"C:\Windows\Fonts\simkai.ttf",
+            r"C:\Windows\Fonts\Inkfree.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    }
+
+    fn render_params(dir: &std::path::Path, font: &std::path::Path) -> Value {
+        let bg = dir.join("bg.png");
+        image::RgbaImage::from_pixel(300, 400, image::Rgba([255, 255, 255, 255]))
+            .save(&bg)
+            .unwrap();
+        json!({
+            "fontPath": font.to_string_lossy(),
+            "backgroundPath": bg.to_string_lossy(),
+            "text": "Hello $x^2$ world",
+            "fontSize": 36.0,
+            "lineSpacing": 48.0,
+        })
+    }
+
+    /// 读根包含字体目录，写根是临时目录。
+    fn policy_for(dir: &std::path::Path, font: &std::path::Path, overwrite: bool) -> FilePolicy {
+        let mut read = vec![dir.to_path_buf()];
+        if let Some(parent) = font.parent() {
+            read.push(parent.to_path_buf());
+        }
+        FilePolicy::new(read, vec![dir.to_path_buf()], overwrite).unwrap()
+    }
+
+    #[test]
+    fn parse_args_rules() {
+        let (_, seed, timeout) = parse_args(&[]).unwrap();
+        assert_eq!(seed, 0);
+        assert_eq!(timeout.as_secs(), 120);
+        let (_, seed, timeout) = parse_args(&split_args("--seed 7 --timeout-secs 3")).unwrap();
+        assert_eq!(seed, 7);
+        assert_eq!(timeout.as_secs(), 3);
+        assert!(parse_args(&split_args("--nope")).is_err());
+        assert!(parse_args(&split_args("--seed x")).is_err());
+        assert!(parse_args(&split_args("--allow-read")).is_err());
+    }
+
+    #[test]
+    fn id_types_are_echoed() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        for id in [json!("abc"), json!(0), json!({"k": 1})] {
+            let resp = call(&server, json!({"jsonrpc":"2.0","id": id, "method":"ping"}));
+            assert_eq!(resp["id"], id);
+            assert_eq!(resp["result"], json!({}));
+        }
+    }
+
+    #[test]
+    fn initialize_without_params_uses_default_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        let resp = call(&server, json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
+        assert_eq!(resp["result"]["protocolVersion"], PROTOCOL_VERSION);
+    }
+
+    ///  advertised 的工具必须都有实现（不能出现"列了但没接"）。
+    #[test]
+    fn every_advertised_tool_is_dispatched() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy =
+            FilePolicy::new(vec![dir.path().into()], vec![dir.path().into()], false).unwrap();
+        for tool in tool_definitions() {
+            let name = tool["name"].as_str().unwrap();
+            match call_tool(&policy, name, &json!({}), 0) {
+                Ok(_) => {}
+                Err(err) => assert!(!err.contains("未知工具"), "{name} 未实现：{err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn argument_type_errors_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        for args in [json!({"params": {"fontSize": "big"}}), json!({"params": []})] {
+            let resp = call(
+                &server,
+                json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+                       "params":{"name":"validate_params","arguments":args}}),
+            );
+            assert_eq!(resp["result"]["isError"], true, "{resp}");
+        }
+    }
+
+    #[test]
+    fn render_rejects_invalid_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        // 缺 params
+        let resp = call(
+            &server,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                   "params":{"name":"render_preview","arguments":{"outDir": dir.path()}}}),
+        );
+        assert_eq!(resp["result"]["isError"], true);
+        assert!(resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("params"));
+        // params 缺字体/背景 → 参数错误
+        let resp = call(
+            &server,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                   "params":{"name":"render_preview","arguments":{"params":{}, "outDir": dir.path()}}}),
+        );
+        assert_eq!(resp["result"]["isError"], true);
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("参数错误"), "{text}");
+    }
+
+    #[test]
+    fn render_writes_png_and_respects_overwrite() {
+        let Some(font) = font_path() else {
+            eprintln!("跳过：未找到系统字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy_for(dir.path(), &font, false);
+        let args = json!({
+            "params": render_params(dir.path(), &font),
+            "outDir": dir.path().join("out"),
+            "seed": 3
+        });
+        let payload = call_tool(&policy, "render_preview", &args, 0).unwrap();
+        let page = payload["pages"][0]["path"].as_str().unwrap();
+        assert!(std::path::Path::new(page).is_file(), "{page}");
+        assert!(payload["warnings"].is_array());
+
+        // 同 seed 再写一次：默认拒绝覆盖
+        let err = call_tool(&policy, "render_preview", &args, 0).unwrap_err();
+        assert!(err.contains("已存在"), "{err}");
+        // 覆盖策略下允许
+        let policy_over = policy_for(dir.path(), &font, true);
+        call_tool(&policy_over, "render_preview", &args, 0).unwrap();
+    }
+
+    #[test]
+    fn render_denies_font_outside_read_root() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy =
+            FilePolicy::new(vec![dir.path().into()], vec![dir.path().into()], false).unwrap();
+        let err = call_tool(
+            &policy,
+            "render_preview",
+            &json!({"params": render_params(dir.path(), &font), "outDir": dir.path()}),
+            0,
+        )
+        .unwrap_err();
+        assert!(err.contains("拒绝读取"), "{err}");
+    }
+
+    #[test]
+    fn export_pdf_writes_file() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy_for(dir.path(), &font, false);
+        let out = dir.path().join("out.pdf");
+        let payload = call_tool(
+            &policy,
+            "export_pdf",
+            &json!({"params": render_params(dir.path(), &font), "outPath": out}),
+            0,
+        )
+        .unwrap();
+        assert!(std::path::Path::new(payload["path"].as_str().unwrap()).is_file());
+    }
+
+    #[test]
+    fn measure_regions_without_formulas_is_empty() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy_for(dir.path(), &font, false);
+        let payload = call_tool(
+            &policy,
+            "measure_regions",
+            &json!({"params": render_params(dir.path(), &font)}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(payload, json!([]));
+    }
+
+    #[test]
+    fn chinese_output_dir_is_supported() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy_for(dir.path(), &font, false);
+        let out = dir.path().join("中文 输出");
+        let payload = call_tool(
+            &policy,
+            "render_preview",
+            &json!({"params": render_params(dir.path(), &font), "outDir": out}),
+            0,
+        )
+        .unwrap();
+        assert!(payload["pages"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("中文 输出"));
+    }
+
+    #[test]
+    fn timeout_is_reported() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy =
+            FilePolicy::new(vec![dir.path().into()], vec![dir.path().into()], false).unwrap();
+        let server = Server::new(policy, 0, Duration::from_nanos(1));
+        let resp = call(
+            &server,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                   "params":{"name":"render_preview","arguments":{
+                       "params": render_params(dir.path(), &font),
+                       "outDir": dir.path()
+                   }}}),
+        );
+        assert_eq!(resp["result"]["isError"], true);
+        assert!(resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("超时"));
+    }
+
+    #[test]
+    fn tools_call_missing_name_is_rpc_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        let resp = call(
+            &server,
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{}}),
+        );
+        assert_eq!(resp["jsonrpc"], "2.0");
+        assert_eq!(resp["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn render_denies_out_dir_outside_write_root() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let policy = policy_for(dir.path(), &font, false);
+        let err = call_tool(
+            &policy,
+            "render_preview",
+            &json!({"params": render_params(dir.path(), &font), "outDir": outside.path()}),
+            0,
+        )
+        .unwrap_err();
+        assert!(err.contains("拒绝写入"), "{err}");
+    }
+
+    #[test]
+    fn export_png_requires_empty_dir_without_overwrite() {
+        let Some(font) = font_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy_for(dir.path(), &font, false);
+        let out = dir.path().join("png");
+        let args = json!({"params": render_params(dir.path(), &font), "outDir": out});
+        let payload = call_tool(&policy, "export_png", &args, 0).unwrap();
+        assert!(!payload["files"].as_array().unwrap().is_empty());
+
+        let err = call_tool(&policy, "export_png", &args, 0).unwrap_err();
+        assert!(err.contains("非空"), "{err}");
+        let policy_over = policy_for(dir.path(), &font, true);
+        call_tool(&policy_over, "export_png", &args, 0).unwrap();
+    }
+
+    #[test]
+    fn argument_types_are_strict() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        for (name, arguments) in [
+            ("render_preview", json!({"params": {}, "outDir": dir.path(), "seed": "x"})),
+            ("import_docx", json!({"inputPath": dir.path(), "fontSize": "big"})),
+            (
+                "import_document",
+                json!({"inputPath": dir.path(), "outDir": dir.path(), "extractRegions": 1}),
+            ),
+        ] {
+            let resp = call(
+                &server,
+                json!({"jsonrpc":"2.0","id":11,"method":"tools/call",
+                       "params":{"name":name,"arguments":arguments}}),
+            );
+            assert_eq!(resp["result"]["isError"], true, "{name}: {resp}");
+        }
+    }
+
+    #[test]
+    fn import_docx_fixture_parses() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/omml-sample.docx");
+        if !fixture.is_file() {
+            eprintln!("跳过：缺少 fixture");
+            return;
+        }
+        let policy = FilePolicy::new(
+            vec![fixture.parent().unwrap().to_path_buf()],
+            Vec::new(),
+            false,
+        )
+        .unwrap();
+        let payload = call_tool(
+            &policy,
+            "import_docx",
+            &json!({"inputPath": fixture, "fontSize": 36.0}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(payload["mathReport"]["equations"], 9);
+        assert!(!payload["paragraphs"].as_array().unwrap().is_empty());
     }
 }

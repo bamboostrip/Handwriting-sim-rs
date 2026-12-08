@@ -17,4 +17,5 @@ serde = "1"
 serde_json = "1"
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
