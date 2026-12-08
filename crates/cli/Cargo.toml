@@ -1,0 +1,19 @@
+[package]
+name = "handwrite-sim-cli"
+version = "0.6.1"
+edition = "2021"
+description = "手写模拟器命令行接口：供脚本 / Agent 无 GUI 调用生成、导出与文档导入"
+license = "MIT"
+authors = ["bamboostrip"]
+repository = "https://github.com/bamboostrip/handwrite-sim"
+
+[[bin]]
+name = "handwrite-sim-cli"
+path = "src/main.rs"
+
+[dependencies]
+handwrite-sim-api = { path = "../api" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

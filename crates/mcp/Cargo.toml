@@ -1,0 +1,20 @@
+[package]
+name = "handwrite-sim-mcp"
+version = "0.6.1"
+edition = "2021"
+description = "手写模拟器 MCP 服务（stdio）：让 AI Agent 在授权目录内调用生成、导出与文档导入"
+license = "MIT"
+authors = ["bamboostrip"]
+repository = "https://github.com/bamboostrip/handwrite-sim"
+
+[[bin]]
+name = "handwrite-sim-mcp"
+path = "src/main.rs"
+
+[dependencies]
+handwrite-sim-api = { path = "../api" }
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

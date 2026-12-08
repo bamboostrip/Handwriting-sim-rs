@@ -11,3 +11,6 @@ repository = "https://github.com/bamboostrip/handwrite-sim"
 handwrite-sim = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

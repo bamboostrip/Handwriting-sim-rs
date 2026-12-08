@@ -1818,6 +1818,26 @@ dependencies = [
  "handwrite-sim",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "handwrite-sim-cli"
+version = "0.6.1"
+dependencies = [
+ "handwrite-sim-api",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "handwrite-sim-mcp"
+version = "0.6.1"
+dependencies = [
+ "handwrite-sim-api",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

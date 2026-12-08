@@ -3,6 +3,7 @@
 //! 桌面端（Tauri）、CLI 与 MCP/Agent 服务共用同一套 UI 参数模型、字体发现与
 //! 校验逻辑，避免每个入口各写一套。
 
+pub mod agent;
 pub mod params;
 pub mod system_fonts;
 
