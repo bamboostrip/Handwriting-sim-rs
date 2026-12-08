@@ -82,7 +82,8 @@ pub struct StyledLine {
     pub mask: Option<Vec<bool>>,
     /// 相对该行绘制基线的垂直偏移。
     pub offset: f32,
-    /// 该行占用的纵向高度（含公式撑高的部分）；无公式的行 = line_spacing。
+    /// 该行占用的纵向高度：正文恒为 line_spacing（公式不改变行距、允许溢出）；
+    /// 文字区域里含公式的行会按公式撑高。
     pub advance: f32,
     /// 各样式分层。
     pub layers: Vec<StyledLayer>,
