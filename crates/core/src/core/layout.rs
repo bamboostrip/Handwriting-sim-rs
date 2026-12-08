@@ -107,9 +107,6 @@ pub struct MathCtx<'a> {
 /// 公式在 `ResolvedChar` 里的占位字符（U+FFFC OBJECT REPLACEMENT CHARACTER）。
 const MATH_PLACEHOLDER: char = '\u{FFFC}';
 
-/// 行内公式为不撑高行距而缩小的下限（与 `math_render::MIN_SCALE` 同值）。
-const INLINE_MATH_MIN_SCALE: f64 = 0.6;
-
 /// 一页排版结果，包含该页所有样式分层。
 #[derive(Debug, Clone)]
 pub struct StyledPage {
@@ -768,28 +765,7 @@ pub fn layout_paragraph_styled_with_math<'f>(
                         }
                     }
                 }
-                // 行内公式不改变行距：先缩到行盒（字体 ascent/descent）内，
-                // 缩到下限仍放不下才让该行撑高。独立公式（$$…$$）与文字区域保持撑高。
-                if !plan.display && !in_region {
-                    let need_h = chosen.height as f32 * em;
-                    let need_d = chosen.depth as f32 * em;
-                    let mut k = 1.0f32;
-                    if need_h > 0.0 {
-                        k = k.min(sc.font.ascent(em) / need_h);
-                    }
-                    if need_d > 0.0 {
-                        k = k.min(sc.font.descent(em) / need_d);
-                    }
-                    let k = f64::from(k.clamp(INLINE_MATH_MIN_SCALE as f32, 1.0));
-                    if k < 1.0 {
-                        let scaled = Arc::make_mut(&mut chosen);
-                        scaled.scale *= k;
-                        scaled.width *= k;
-                        scaled.height *= k;
-                        scaled.depth *= k;
-                        plan_w = scaled.width as f32 * em;
-                    }
-                }
+                // 行内公式保持原尺寸：正文不撑高行距，公式允许溢出到行间空白。
                 placed.push(Placed {
                     ch: MATH_PLACEHOLDER,
                     correct_ch: MATH_PLACEHOLDER,
@@ -932,31 +908,54 @@ pub fn layout_paragraph_styled_with_math<'f>(
     };
 
     // 公式行高补偿（§5.6 第 4 点）：
-    // - 行内公式只向下扩展，公式行基线保持不动（否则整行被往下推、和信纸横线错位）；
-    // - 独立公式（$$…$$）本来就要占满整行，仍按上下撑高处理。
+    // - 正文：公式不改变行距、也不移动基线（否则整篇会相对信纸横线累积错位）。
+    //   公式允许上下溢出到行间空白，只在画布顶部/底部预留空间，避免墨迹被裁。
+    // - 文字区域：自由盒子 + 自动撑高，保持旧行为（公式把行撑高）。
     let has_math = placed.iter().any(|p| p.math.is_some());
-    let mut above = vec![0.0f32; line_ys.len()];
-    let mut below = vec![0.0f32; line_ys.len()];
+    let n = line_ys.len();
+    let mut above = vec![0.0f32; n];
+    let mut below = vec![0.0f32; n];
     if has_math {
         for item in &placed {
             if let Some(plan) = &item.math {
                 let em = item.size;
-                if plan.display || in_region {
-                    let a = (plan.height as f32 * em - item.font.ascent(em)).max(0.0);
-                    above[item.line] = above[item.line].max(a);
-                }
+                let a = (plan.height as f32 * em - item.font.ascent(em)).max(0.0);
                 let d = (plan.depth as f32 * em - item.font.descent(em)).max(0.0);
+                above[item.line] = above[item.line].max(a);
                 below[item.line] = below[item.line].max(d);
             }
         }
     }
-    let extra_h: f32 = above.iter().zip(below.iter()).map(|(a, b)| a + b).sum();
+    let (pos_above, pos_below) = if in_region {
+        (above.clone(), below.clone())
+    } else {
+        (vec![0.0; n], vec![0.0; n])
+    };
+    // 正文不移动任何行，但掩码画布要装得下溢出到首行上方 / 末行下方的公式墨迹。
+    // top_pad 同时加到掩码坐标与 tops 上，两处相减后页面落点完全不变。
+    let (top_pad, bottom_pad) = if in_region {
+        (0.0, 0.0)
+    } else {
+        let top = (0..n)
+            .map(|k| above[k] - line_ys[k])
+            .fold(0.0f32, f32::max)
+            .max(0.0);
+        let bottom = (0..n)
+            .map(|k| below[k] - (n - 1 - k) as f32 * line_spacing)
+            .fold(0.0f32, f32::max)
+            .max(0.0);
+        (top, bottom)
+    };
+    let extra_h: f32 = top_pad
+        + bottom_pad
+        + pos_above.iter().zip(pos_below.iter()).map(|(a, b)| a + b).sum::<f32>();
+
     let mut final_y = line_ys.clone();
-    if has_math {
+    {
         let mut acc = 0.0;
-        for k in 0..final_y.len() {
-            final_y[k] = line_ys[k] + acc + above[k];
-            acc += above[k] + below[k];
+        for k in 0..n {
+            final_y[k] = line_ys[k] + acc + pos_above[k] + top_pad;
+            acc += pos_above[k] + pos_below[k];
         }
     }
 
@@ -1104,10 +1103,9 @@ pub fn layout_paragraph_styled_with_math<'f>(
     }
 
     // 含公式：按行盒切带（§5.6 第 6 点）。任何一条带无论记到哪一行，落点都精确。
-    let n = line_ys.len();
-    let tops: Vec<f32> = (0..n).map(|k| final_y[k] - above[k]).collect();
+    let tops: Vec<f32> = (0..n).map(|k| final_y[k] - pos_above[k]).collect();
     let bottoms: Vec<f32> = (0..n)
-        .map(|k| final_y[k] + params.font_size + below[k])
+        .map(|k| final_y[k] + params.font_size + pos_below[k])
         .collect();
     let mut bounds = vec![0.0f32; n + 1];
     for k in 1..n {
@@ -1119,7 +1117,7 @@ pub fn layout_paragraph_styled_with_math<'f>(
         let advance = if k + 1 < n {
             tops[k + 1] - tops[k]
         } else {
-            line_spacing + above[k] + below[k]
+            line_spacing + pos_above[k] + pos_below[k]
         };
         let lo = bounds[k].max(0.0) as usize;
         let hi = (bounds[k + 1].max(bounds[k]) as usize).min(canvas_h);
@@ -2155,19 +2153,15 @@ mod tests {
             lines.iter().any(|l| l.mask.is_some()),
             "公式应产生墨迹"
         );
-        // 公式在第二行：第一行到第二行的间距必须还是设置的行距（公式行不下移）。
-        let first_pitch = lines[0].advance;
-        assert!(
-            (first_pitch - p.total_line_spacing()).abs() < 0.01,
-            "公式行不应把基线往下推：{first_pitch} vs {}",
-            p.total_line_spacing()
-        );
-        // 公式深度可能让最后一行略微扩展，但不应是整行撑高。
-        let last_advance = lines.last().unwrap().advance;
-        assert!(
-            last_advance < p.total_line_spacing() + 0.25 * p.font_size,
-            "公式行不应大幅撑高：{last_advance}"
-        );
+        // 公式前后所有行的行距都必须等于设置值：公式不推动任何一行。
+        for (k, line) in lines.iter().enumerate() {
+            assert!(
+                (line.advance - p.total_line_spacing()).abs() < 0.01,
+                "第 {k} 行行距被公式改变：{} vs {}",
+                line.advance,
+                p.total_line_spacing()
+            );
+        }
     }
 
     /// 解析失败的公式：原样显示源码、记一条诊断，不拖垮整段。
