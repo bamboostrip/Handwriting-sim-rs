@@ -60,7 +60,11 @@ pub fn convert(inner_xml: &str, _display: bool) -> OmmlConverted {
         unknown: conv.unknown,
         ..OmmlConverted::default()
     };
-    if latex.is_empty() || latex.len() > MAX_LATEX_BYTES || ratex_parser::parse(&latex).is_err() {
+    if latex.is_empty() {
+        // 空公式（Word 里也不可见）：不插占位符，调用方直接跳过。
+        return out;
+    }
+    if latex.len() > MAX_LATEX_BYTES || ratex_parser::parse(&latex).is_err() {
         out.placeholder = true;
         return out;
     }
@@ -430,31 +434,35 @@ impl Converter {
             return String::new();
         }
         let mut out = escape_text(&text);
-        let Some(rpr) = node.child("rPr") else {
-            return out;
-        };
-        if rpr.child("nor").is_some() {
-            out = format!(r"\mathrm{{{out}}}");
-        } else if let Some(sty) = rpr.child("sty").and_then(|n| n.attr("val")) {
-            out = match sty {
-                "p" => format!(r"\mathrm{{{out}}}"),
-                "b" => format!(r"\mathbf{{{out}}}"),
-                "i" => format!(r"\mathit{{{out}}}"),
-                "bi" => format!(r"\boldsymbol{{{out}}}"),
-                _ => out,
-            };
-        }
-        if let Some(scr) = rpr.child("scr").and_then(|n| n.attr("val")) {
-            let cmd = match scr {
-                "double-struck" => Some("mathbb"),
-                "script" => Some("mathcal"),
-                "fraktur" => Some("mathfrak"),
-                "sans-serif" => Some("mathsf"),
-                "monospace" => Some("mathtt"),
-                _ => None,
-            };
-            if let Some(cmd) = cmd {
-                out = format!(r"\{cmd}{{{out}}}");
+        // 注意：m:rPr 与 w:rPr 的 local name 都是 rPr，且顺序不保证；
+        // 逐个看，只认里面真正存在的数学样式元素。
+        for rpr in node.children.iter().filter_map(|c| match c {
+            Child::Node(n) if n.name == "rPr" => Some(n),
+            _ => None,
+        }) {
+            if rpr.child("nor").is_some() {
+                out = format!(r"\mathrm{{{out}}}");
+            } else if let Some(sty) = rpr.child("sty").and_then(|n| n.attr("val")) {
+                out = match sty {
+                    "p" => format!(r"\mathrm{{{out}}}"),
+                    "b" => format!(r"\mathbf{{{out}}}"),
+                    "i" => format!(r"\mathit{{{out}}}"),
+                    "bi" => format!(r"\boldsymbol{{{out}}}"),
+                    _ => out,
+                };
+            }
+            if let Some(scr) = rpr.child("scr").and_then(|n| n.attr("val")) {
+                let cmd = match scr {
+                    "double-struck" => Some("mathbb"),
+                    "script" => Some("mathcal"),
+                    "fraktur" => Some("mathfrak"),
+                    "sans-serif" => Some("mathsf"),
+                    "monospace" => Some("mathtt"),
+                    _ => None,
+                };
+                if let Some(cmd) = cmd {
+                    out = format!(r"\{cmd}{{{out}}}");
+                }
             }
         }
         out
@@ -530,7 +538,7 @@ impl Converter {
             return e;
         };
         // fName 是容器，真正的函数名在它的第一个元素子节点里（m:r / m:limLow / …）。
-        let name_node = first_element_child(fname);
+        let name_node = first_content_child(fname);
         if let Some(cmd) = name_node.and_then(operator_name) {
             let mut out = cmd.to_string();
             // fName 常是 limLow/limUpp（如 \sin_x），别把下标丢了。
@@ -579,10 +587,10 @@ fn text_of(node: &Node) -> String {
     plain_text(node)
 }
 
-/// 第一个元素子节点（跳过文本与属性节点）。
-fn first_element_child(node: &Node) -> Option<&Node> {
+/// 第一个内容子节点（跳过文本与属性元素）。
+fn first_content_child(node: &Node) -> Option<&Node> {
     node.children.iter().find_map(|c| match c {
-        Child::Node(n) => Some(n),
+        Child::Node(n) if !n.name.ends_with("Pr") => Some(n),
         _ => None,
     })
 }
@@ -633,7 +641,8 @@ fn operator_cmd(name: &str) -> Option<&'static str> {
 /// 文本转义：特殊字符 + 常用 Unicode 数学符号。
 fn escape_text(s: &str) -> String {
     let mut out = String::new();
-    for ch in s.chars() {
+    let mut iter = s.chars().peekable();
+    while let Some(ch) = iter.next() {
         match ch {
             '\r' | '\n' | '\t' => out.push(' '),
             // 数学模式会吞空格；`~` 是单个字符，不会有"结尾反斜杠"问题。
@@ -651,7 +660,14 @@ fn escape_text(s: &str) -> String {
             '[' => out.push_str("{[}"),
             ']' => out.push_str("{]}"),
             _ => match unicode_symbol(ch) {
-                Some(cmd) => out.push_str(cmd),
+                Some(cmd) => {
+                    out.push_str(cmd);
+                    // 控制词后紧跟字母会被吞进命令名（\alphax），补一个空格；
+                    // 数学模式里空格无语义。
+                    if iter.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        out.push(' ');
+                    }
+                }
                 None => out.push(ch),
             },
         }
@@ -743,7 +759,8 @@ fn on_off(val: Option<&str>) -> bool {
 
 fn accent_cmd(chr: char) -> &'static str {
     match chr {
-        '\u{0304}' | '\u{00AF}' | '\u{02C9}' => "bar",
+        '\u{0304}' | '\u{0305}' | '\u{00AF}' | '\u{02C9}' => "bar",
+        '\u{0332}' => "underline",
         '\u{20D7}' => "vec",
         '\u{0307}' | '\u{02D9}' => "dot",
         '\u{0308}' | '\u{00A8}' => "ddot",
@@ -778,7 +795,7 @@ fn delim_char(raw: &str, _left: bool) -> String {
     let Some(ch) = raw.chars().next() else {
         return ".".to_string();
     };
-    match ch {
+    let out = match ch {
         '{' => r"\{".to_string(),
         '}' => r"\}".to_string(),
         '⟨' => r"\langle".to_string(),
@@ -789,8 +806,18 @@ fn delim_char(raw: &str, _left: bool) -> String {
         '⌈' => r"\lceil".to_string(),
         '⌉' => r"\rceil".to_string(),
         '\\' => r"\backslash".to_string(),
+        '&' => r"\&".to_string(),
+        '%' => r"\%".to_string(),
+        '#' => r"\#".to_string(),
+        '_' => r"\_".to_string(),
+        '$' => r"\$".to_string(),
         _ => ch.to_string(),
+    };
+    // 命令名后紧跟内容字母会被吞进控制词（\langlex），补空格。
+    if out.chars().last().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return format!("{out} ");
     }
+    out
 }
 
 #[cfg(test)]
@@ -880,6 +907,103 @@ mod tests {
     }
 
     #[test]
+    fn delimiter_variants_roundtrip() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let fonts = MathFonts::global();
+        let cases = [
+            (
+                r#"<m:d><m:dPr><m:begChr m:val=""/><m:endChr m:val="|"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
+                r"\left.x\right|",
+            ),
+            (
+                r#"<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val="}"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
+                r"\left\{x\right\}",
+            ),
+            (
+                r#"<m:d><m:dPr><m:begChr m:val="⟨"/><m:endChr m:val="⟩"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
+                r"\left\langle x\right\rangle",
+            ),
+            (
+                r#"<m:d><m:dPr><m:begChr m:val="⌊"/><m:endChr m:val="⌋"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#,
+                r"\left\lfloor x\right\rfloor",
+            ),
+        ];
+        for (xml, expected) in cases {
+            assert_eq!(latex(xml), expected);
+            plan(expected, false, None, fonts).unwrap_or_else(|e| panic!("{expected}: {e:?}"));
+        }
+    }
+
+    /// 符号命令后面紧跟字母时必须补分隔符，否则会拼成未知命令（`\alphax`）。
+    #[test]
+    fn symbol_command_is_separated_from_following_letter() {
+        assert_eq!(latex(r#"<m:r><m:t>αx</m:t></m:r>"#), r"\alpha x");
+        assert_eq!(latex(r#"<m:r><m:t>≤b</m:t></m:r>"#), r"\le b");
+    }
+
+    #[test]
+    fn all_script_styles_roundtrip() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let fonts = MathFonts::global();
+        let cases = [
+            ("double-struck", r"\mathbb{A}"),
+            ("script", r"\mathcal{A}"),
+            ("fraktur", r"\mathfrak{A}"),
+            ("sans-serif", r"\mathsf{A}"),
+            ("monospace", r"\mathtt{A}"),
+        ];
+        for (scr, expected) in cases {
+            let xml = format!(r#"<m:r><m:rPr><m:scr m:val="{scr}"/></m:rPr><m:t>A</m:t></m:r>"#);
+            assert_eq!(latex(&xml), expected);
+            plan(expected, false, None, fonts).unwrap_or_else(|e| panic!("{expected}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn all_accent_commands_roundtrip() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let fonts = MathFonts::global();
+        let cases = [
+            ('\u{0302}', "hat"),
+            ('\u{0304}', "bar"),
+            ('\u{0305}', "bar"),
+            ('\u{0332}', "underline"),
+            ('\u{20D7}', "vec"),
+            ('\u{0307}', "dot"),
+            ('\u{0308}', "ddot"),
+            ('\u{0303}', "tilde"),
+            ('\u{030C}', "check"),
+            ('\u{0301}', "acute"),
+            ('\u{0300}', "grave"),
+            ('\u{0306}', "breve"),
+            ('\u{20DB}', "dddot"),
+        ];
+        for (chr, cmd) in cases {
+            let xml = format!(
+                r#"<m:acc><m:accPr><m:chr m:val="{chr}"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>"#
+            );
+            let out = latex(&xml);
+            assert_eq!(out, format!(r"\{cmd}{{x}}"));
+            plan(&out, false, None, fonts).unwrap_or_else(|e| panic!("{out}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn all_nary_operators_roundtrip() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let fonts = MathFonts::global();
+        for chr in ['∑', '∏', '∫', '∬', '∭', '∮', '⋃', '⋂', '⋁', '⋀'] {
+            let xml = format!(r#"<m:nary><m:naryPr><m:chr m:val="{chr}"/></m:naryPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>"#);
+            let out = latex(&xml);
+            plan(&out, false, None, fonts).unwrap_or_else(|e| panic!("{chr} → {out}: {e:?}"));
+        }
+    }
+
+    #[test]
     fn matrix_and_aligned_rows() {
         assert_eq!(latex(CASES[11]), r"\begin{matrix}a & b \\ c & d\end{matrix}");
         assert_eq!(latex(CASES[12]), r"\begin{aligned}a \\ b\end{aligned}");
@@ -955,9 +1079,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_formula_is_placeholder() {
+    fn empty_formula_is_empty_not_placeholder() {
         let out = conv(r#"<m:rPr><m:sty m:val="p"/></m:rPr>"#);
-        assert!(out.placeholder);
+        assert!(!out.placeholder);
         assert!(out.latex.is_empty());
     }
 
@@ -969,9 +1093,12 @@ mod tests {
                 continue;
             }
             let out = conv(&full[..cut]);
-            // 截断的前缀可能是合法前缀，但不得 panic；完整长度之外必须占位。
+            // 截断的前缀要么是空内容、要么占位，绝不能恐慌或留下半截结果。
             if cut < 10 {
-                assert!(out.placeholder, "cut={cut} → {out:?}");
+                assert!(
+                    out.placeholder || out.latex.is_empty(),
+                    "cut={cut} → {out:?}"
+                );
             }
         }
     }
@@ -1031,5 +1158,75 @@ mod tests {
             plan(&out.latex, false, None, fonts)
                 .unwrap_or_else(|e| panic!("plan failed for {xml} → {}: {e:?}", out.latex));
         }
+    }
+
+    /// 退化结构（空公式件）要么占位，要么仍能通过公式管线。
+    #[test]
+    fn degenerate_structures_do_not_break_the_formula() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let fonts = MathFonts::global();
+        let cases = [
+            "<m:d/>",
+            "<m:d><m:e/></m:d>",
+            "<m:m/>",
+            "<m:eqArr/>",
+            "<m:f/>",
+            "<m:sSup/>",
+            "<m:sSub/>",
+            "<m:sSubSup/>",
+            "<m:sPre/>",
+            "<m:rad/>",
+            "<m:nary/>",
+            "<m:acc/>",
+            "<m:bar/>",
+            "<m:groupChr/>",
+            "<m:limLow/>",
+            "<m:limUpp/>",
+            "<m:func/>",
+            "<m:borderBox/>",
+            "<m:phant/>",
+            "<m:box/>",
+        ];
+        for xml in cases {
+            let out = conv(xml);
+            if out.placeholder || out.latex.is_empty() {
+                assert!(out.latex.is_empty(), "{xml} → {out:?}");
+                continue;
+            }
+            plan(&out.latex, false, None, fonts)
+                .unwrap_or_else(|e| panic!("{xml} → {}: {e:?}", out.latex));
+        }
+    }
+
+    /// 逐个特殊字符过一遍管线：转义之后必须仍能被识别和排版。
+    #[test]
+    fn special_chars_survive_the_pipeline() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let fonts = MathFonts::global();
+        for ch in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~，。；：（）【】“”‘’、？！".chars() {
+            let xml = match ch {
+                '&' => "<m:r><m:t>&amp;</m:t></m:r>".to_string(),
+                '<' => "<m:r><m:t>&lt;</m:t></m:r>".to_string(),
+                _ => format!("<m:r><m:t>{ch}</m:t></m:r>"),
+            };
+            let out = conv(&xml);
+            assert!(!out.placeholder, "placeholder for {ch:?}");
+            plan(&out.latex, false, None, fonts)
+                .unwrap_or_else(|e| panic!("{ch:?} → {}: {e:?}", out.latex));
+        }
+    }
+
+    #[test]
+    fn cjk_function_name_falls_back_to_operatorname() {
+        use crate::core::math_render::{plan, MathFonts};
+
+        let xml = r#"<m:func><m:fName><m:r><m:t>最大值</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func>"#;
+        let out = conv(xml);
+        assert!(!out.placeholder, "{out:?}");
+        assert!(out.latex.contains("operatorname"), "{}", out.latex);
+        plan(&out.latex, false, None, MathFonts::global())
+            .unwrap_or_else(|e| panic!("{}: {e:?}", out.latex));
     }
 }

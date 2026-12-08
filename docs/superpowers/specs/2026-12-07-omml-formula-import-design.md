@@ -160,7 +160,7 @@ pub fn convert(inner_xml: &str, display: bool) -> OmmlConverted;
   1. 把 `\r` `\n` `\t` 折成空格；
   2. `trim()`；
   3. 相邻双花括号 `{{` 改写为 `{ {`（数学模式空格无语义；否则会被 docx 的 `{{…}}` 标签语法吃掉）；
-  4. 若为空 → `placeholder = true`；
+  4. 若为空 → 返回空结果（不占位：Word 里也不可见，调用方跳过）；
   5. 用 `ratex_parser::parse` 试解析（core 已依赖，成本低）；失败 → `placeholder = true`、`latex.clear()`。
 - 任何输入不得 panic（单测包含随机截断 XML）。
 
@@ -238,8 +238,9 @@ b"oMath" | b"oMathPara" if convert_math
   不再依赖 `m:` 前缀（不同生成器可能换前缀）；`m:t` 之类仍走原有的 local-name 逻辑。
 - `read_text` 会吃掉对应的结束标签（含嵌套同名），主循环不会再看到它们；`in_t` / `in_run` 等状态不受影响。
   读失败时整份导入报错（与现有 malformed XML 的处理一致），不做半吞。
-- 单元格段落（`in_cell_para`）走同一分支；但 `cell_inner_tbl > 0`（单元格内嵌表格）时不拦截，
-  与普通文本的丢弃口径一致。
+- 只在**正文段落**（`in_body_para` 且 `tbl_depth == 0`）拦截。文字导入会丢掉整个表格
+  （`load_paragraphs` 只收 Paragraph 元素），表格里的公式转了也没人看，还会让提示条计数
+  与用户实际看到的内容对不上；底图路径本来就不转换。
 - **样式**：`flush_pending_run` **不会**重置 `cur_run_props`（只清文本，且会把段落字体写回 props）。
   公式 run 因此沿用当前 run 上下文；实际文档里 `m:oMath` 是 `w:r` 的兄弟，`</w:r>` 已重置过 props。
   不为公式单独造样式。
@@ -274,7 +275,8 @@ b"oMath" | b"oMathPara" if convert_math
 
 ### 5.2 文本与符号
 
-- `m:r/m:t` 文本：空格转 `\ `（数学模式会吞空格），`\r\n\t` 折成空格；
+- `m:r/m:t` 文本：空格转 `~`（数学模式会吞空格），`\r\n\t` 折成空格；
+  符号命令后紧跟字母时补一个空格（否则 `αx` 会拼成未知命令 `\alphax`，定界符同理）；
 - LaTeX 特殊字符转义：`\`→`\backslash `、`{`→`\{`、`}`→`\}`、`$`→`\$`、`&`→`\&`、`#`→`\#`、
   `%`→`\%`、`_`→`\_`、`^`→`\hat{}`、`~`→`\tilde{}`、`[`→`{[}`、`]`→`{]}`；
 - Unicode 数学符号映射（常用集）：`α…ω`→`\alpha…\omega`、`∑`→`\sum`、`∫`→`\int`、`≤`→`\le`、`≥`→`\ge`、
@@ -308,7 +310,7 @@ b"oMath" | b"oMathPara" if convert_math
 
 - 未知元素：递归其子节点，按文档顺序拼接（内容尽量不丢），并记入 `unknown`、`degraded = true`；
 - 属性元素（`*Pr`、`argPr`、`ctrlPr`）不算未知，不触发 degraded；
-- 递归后仍为空、或自检失败：`placeholder = true`，调用方插入 `[公式]`；
+- 递归后仍为空 → 空结果（不占位）；自检失败（超长 / 无法解析）→ `placeholder = true`，调用方插入 `[公式]`；
 - 任何输入不得 panic（`omml` 单测包含随机截断 XML）。
 
 ## 6. 测试与验收
@@ -320,7 +322,7 @@ b"oMath" | b"oMathPara" if convert_math
   `limLow`（`lim` 与普通底数）、`groupChr`、`borderBox`、`m:r` 各样式、Unicode 符号、空格与转义字符、中文文本；
 - 未知节点 → `degraded` 且内容保留；
 - 超长/超深/截断 XML → 不 panic 且 `placeholder`；
-- 空公式（只有属性节点）→ `placeholder`；
+- 空公式（只有属性节点）→ 空结果、不占位（Word 里本来也不可见，调用方跳过）；
 - **输出卫生**：任何用例的 `latex` 都不含 `{{`、换行、首尾空白，且 `ratex_parser::parse` 成功；
 - **管线往返**：对每个用例，把 `latex` 包成 `$…$` 后交给 `math_scan::scan` 必须切出公式，
   再交给 `math_render::plan` 必须成功（这是"能真正画出来"的验收，字符串相等不算数）。
@@ -329,7 +331,7 @@ b"oMath" | b"oMathPara" if convert_math
 
 - `文字 + 行内公式 + 文字` → runs 顺序为 `["文字", "$…$", "文字"]`；
 - 独立公式段落 → 段落文字为 `$$…$$`；
-- 表格单元格里的公式 → `parse_body_stream_math_for_test` 的单元格 runs 含 `$…$`；
+- 表格里的公式 → 不转换、不计数（文字导入丢表格；底图路径保持旧文本）；
 - 无公式 docx → 输出与改造前**逐字节一致**（回归红线）；
 - **含公式 docx 的底图路径**：`load_body_stream`（`convert_math = false`）的表格视图文本与改造前一致；
 - OLE 统计：`w:object` ×2 → `ole_objects == 2`；单独 `v:imagedata` 不计数；

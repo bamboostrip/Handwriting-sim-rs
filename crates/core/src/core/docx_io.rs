@@ -704,12 +704,10 @@ fn parse_body_stream(
                     continue;
                 }
                 // Word 公式：整棵 OMML 子树交给 omml 转换器，转成普通文本 run。
-                // 只在文字导入模式、正文/单元格段落、且不在嵌套表格里时拦截。
-                if convert_math
-                    && (in_body_para || in_cell_para)
-                    && cell_inner_tbl == 0
-                    && matches!(name, b"oMath" | b"oMathPara")
-                {
+                // 只在文字导入模式、正文段落里拦截：文字导入会丢掉整个表格
+                // （load_paragraphs 只收 Paragraph），表格里的公式转了也没人看，
+                // 还会让提示条的计数与用户实际看到的内容对不上。
+                if convert_math && in_body_para && tbl_depth == 0 && matches!(name, b"oMath" | b"oMathPara") {
                     flush_pending_run(&mut cur_run_text, &mut cur_run_props, &cur_fmt, &mut cur_runs, registry);
                     // slice reader：返回开始/结束标签之间的原始内部 XML（含子元素标记），
                     // 并吃掉对应结束标签；主循环不会再看到这棵子树。
@@ -718,14 +716,20 @@ fn parse_body_stream(
                         .map_err(|err| format!("解析公式 XML 失败：{err}"))?;
                     let display = name == b"oMathPara";
                     let converted = omml::convert(inner.as_ref(), display);
-                    report.equations += 1;
-                    for unknown in &converted.unknown {
-                        report.note_unknown(unknown);
-                    }
                     if converted.placeholder {
+                        report.equations += 1;
                         report.placeholder += 1;
+                        for unknown in &converted.unknown {
+                            report.note_unknown(unknown);
+                        }
                         cur_run_text.push_str(omml::PLACEHOLDER);
+                    } else if converted.latex.is_empty() {
+                        // 空公式（Word 里也不可见）：不插占位符，也不计数。
                     } else {
+                        report.equations += 1;
+                        for unknown in &converted.unknown {
+                            report.note_unknown(unknown);
+                        }
                         if converted.degraded {
                             report.degraded += 1;
                         } else {
@@ -1946,7 +1950,9 @@ mod tests {
     }
 
     #[test]
-    fn formula_in_table_cell_is_converted() {
+    fn formula_in_table_cell_is_not_counted_in_text_import() {
+        // 文字导入会丢掉整个表格，所以表格里的公式不转换、不计数，
+        // 免得提示条说"已识别 1 处"而正文里什么都没有。
         let body = format!(r#"<w:tbl><w:tr><w:tc><w:p>{QUADRATIC}</w:p></w:tc></w:tr></w:tbl>"#);
         let xml = math_document(&body);
         let mut registry = StyleRegistry::new();
@@ -1957,8 +1963,8 @@ mod tests {
             _ => panic!("应为表格"),
         };
         let text: String = table.rows[0].cells[0].runs.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(text, r"$\frac{-b}{2a}$");
-        assert_eq!(report.equations, 1);
+        assert_eq!(text, "-b2a");
+        assert_eq!(report.equations, 0);
     }
 
     /// 底图导入路径（`load_body_stream`）必须保持拍平文本：表格匹配依赖它。
@@ -2007,11 +2013,22 @@ mod tests {
 
     #[test]
     fn unconvertible_formula_uses_placeholder() {
-        let body = r#"<w:p><m:oMath><m:rPr><m:sty m:val="p"/></m:rPr></m:oMath></w:p>"#;
-        let (paras, report) = import_math_docx(body);
+        // 输出超过转换器的 1800 字节上限 → 占位。
+        let long = "a".repeat(2000);
+        let body = format!(r#"<w:p><m:oMath><m:r><m:t>{long}</m:t></m:r></m:oMath></w:p>"#);
+        let (paras, report) = import_math_docx(&body);
         assert_eq!(paras[0].text, "[公式]");
         assert_eq!(report.equations, 1);
         assert_eq!(report.placeholder, 1);
+    }
+
+    #[test]
+    fn empty_formula_adds_nothing() {
+        let body = r#"<w:p><w:r><w:t>前</w:t></w:r><m:oMath><m:rPr><m:sty m:val="p"/></m:rPr></m:oMath><w:r><w:t>后</w:t></w:r></w:p>"#;
+        let (paras, report) = import_math_docx(body);
+        assert_eq!(paras[0].text, "前后");
+        assert_eq!(report.equations, 0);
+        assert_eq!(report.placeholder, 0);
     }
 
     #[test]

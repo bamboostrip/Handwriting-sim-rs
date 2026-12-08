@@ -415,6 +415,21 @@ export function describeMathReport(
   return `${parts.join("；")}。`;
 }
 
+/** 公式报告是否值得用警示色提示（有占位/降级/OLE/未识别结构，或公式识别被关掉）。 */
+export function mathReportNeedsAttention(
+  report: DocxMathReport | null | undefined,
+  mathEnabled: boolean,
+): boolean {
+  if (!report || report.equations === 0) return false;
+  return (
+    report.placeholder > 0 ||
+    report.degraded > 0 ||
+    report.oleObjects > 0 ||
+    (report.unknown?.length ?? 0) > 0 ||
+    !mathEnabled
+  );
+}
+
 const PREVIEW_BG_COLORS = ["#c8d0ca", "#565b56"];
 
 /** 新建图形的默认样式：null = 自动（颜色跟随主墨色，线宽 / 抖动按纸张自适应）。 */
@@ -522,6 +537,8 @@ export const store = reactive({
   presetNotice: "",
   /** docx / 文档导入后的一次性提示（Word 公式统计等），可关闭 */
   importNotice: "",
+  /** 导入提示是否用警示色 */
+  importNoticeWarn: false,
   /** 自动兜底选中的系统字体路径（用于提示「已自动使用系统字体」） */
   autoFontPath: "",
 
@@ -905,6 +922,7 @@ export async function loadSample(): Promise<void> {
   store.presetDirty = false;
   store.presetNotice = "";
   store.importNotice = "";
+  store.importNoticeWarn = false;
 
   store.fontSize = 140;
   store.wordSpacing = 0;
@@ -1427,6 +1445,7 @@ export async function importDocx(): Promise<void> {
   if (!p) return;
   await ensureUsableFont();
   store.importNotice = "";
+  store.importNoticeWarn = false;
 
   // Word 正文会覆盖当前内容：文档/区域/图形/已输入文字任一存在时都先确认
   const hadDoc = (store.docPages?.length ?? 0) > 0;
@@ -1498,6 +1517,7 @@ export async function importDocx(): Promise<void> {
     );
 
     store.importNotice = describeMathReport(res.mathReport, store.mathEnabled);
+    store.importNoticeWarn = mathReportNeedsAttention(res.mathReport, store.mathEnabled);
 
     // 基础角色：Role 0 (主字体) 与 Role 1 (打印体)
     const role0: UiHandwritingRole = store.roles.find((r) => r.id === 0) || {
@@ -1614,6 +1634,7 @@ export async function importDocument(): Promise<void> {
   if (!p) return;
   await ensureUsableFont();
   store.importNotice = "";
+  store.importNoticeWarn = false;
 
   // 文档模式不显示主文字：已有正文/底图/区域时先确认，导入成功后收起旧内容
   const hadText = hasTextContent();
@@ -1692,6 +1713,7 @@ export async function importDocument(): Promise<void> {
       (res.ommlCount ?? 0) > 0
         ? `文档含 ${res.ommlCount} 处 Word 公式，当前按原样印刷保留；若要整卷手写，请改用「导入 docx」。`
         : "";
+    store.importNoticeWarn = false;
     triggerPreview();
   } catch (e) {
     store.docStatus = "";
@@ -2446,6 +2468,7 @@ export async function importDocxToDraft(): Promise<void> {
   const p = await dialogs.pickDocx();
   if (!p) return;
   store.importNotice = "";
+  store.importNoticeWarn = false;
   try {
     if (store.systemFonts.length === 0) {
       await initSystemFonts();

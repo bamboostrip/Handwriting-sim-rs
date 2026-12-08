@@ -154,6 +154,11 @@ function openPresetFile(): void {
 function expandRegions(): void {
   collapse.regions = false;
 }
+
+function dismissImportNotice(): void {
+  store.importNotice = "";
+  store.importNoticeWarn = false;
+}
 </script>
 
 <template>
@@ -197,9 +202,13 @@ function expandRegions(): void {
         <div v-if="store.presetNotice" class="hint-line setup-note is-warn">
           {{ store.presetNotice }}
         </div>
-        <div v-if="store.importNotice" class="hint-line setup-note is-warn import-note">
+        <div
+          v-if="store.importNotice"
+          class="hint-line setup-note import-note"
+          :class="{ 'is-warn': store.importNoticeWarn }"
+        >
           <span class="import-note-text">{{ store.importNotice }}</span>
-          <button class="import-note-close" type="button" title="关闭" @click="store.importNotice = ''">
+          <button class="import-note-close" type="button" title="关闭" @click="dismissImportNotice">
             ×
           </button>
         </div>
