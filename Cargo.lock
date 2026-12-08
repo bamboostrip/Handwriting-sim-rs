@@ -1812,10 +1812,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "handwrite-sim-api"
+version = "0.6.1"
+dependencies = [
+ "handwrite-sim",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "handwrite-sim-tauri"
 version = "0.6.1"
 dependencies = [
  "handwrite-sim",
+ "handwrite-sim-api",
  "image",
  "reqwest",
  "serde",

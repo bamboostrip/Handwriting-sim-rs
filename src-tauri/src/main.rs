@@ -9,8 +9,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod params;
-mod system_fonts;
 mod updater;
 
 use std::path::{Path, PathBuf};
@@ -18,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use handwrite_sim::core::{doc_render, docx_io, engine, models, presets};
+use handwrite_sim_api::{params, system_fonts};
 use params::UiParams;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -61,12 +60,7 @@ struct PreviewOutput {
 
 /// UiParams → 引擎参数 + 校验（纯背景预览合法，对齐原 collect_params 行为）。
 fn checked_params(p: &UiParams) -> Result<models::HandwritingParams, String> {
-    let hp = p
-        .to_handwriting_params()
-        .map_err(|e| format!("参数错误：{e}"))?;
-    hp.validate_with(false)
-        .map_err(|e| format!("参数错误：{e}"))?;
-    Ok(hp)
+    handwrite_sim_api::checked_params(p)
 }
 
 /// 应用缓存目录（预览页 PNG / 文档底图共用根）：`%LOCALAPPDATA%/<identifier>/cache`。

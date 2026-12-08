@@ -25,6 +25,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "default-tls"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 handwrite-sim = { path = "../crates/core" }
+handwrite-sim-api = { path = "../crates/api" }
 
 
 

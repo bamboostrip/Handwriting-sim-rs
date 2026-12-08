@@ -1,0 +1,13 @@
+[package]
+name = "handwrite-sim-api"
+version = "0.6.1"
+edition = "2021"
+description = "手写模拟器可复用接口层：UI 参数模型、系统字体与 Agent/CLI 共用逻辑（无 GUI 依赖）"
+license = "MIT"
+authors = ["bamboostrip"]
+repository = "https://github.com/bamboostrip/handwrite-sim"
+
+[dependencies]
+handwrite-sim = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
