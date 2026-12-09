@@ -2390,6 +2390,18 @@ fn find_soffice() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    // macOS 的 LibreOffice 默认不在 PATH 里
+    #[cfg(target_os = "macos")]
+    for base in [
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+        "/opt/homebrew/bin/soffice",
+        "/usr/local/bin/soffice",
+    ] {
+        let p = PathBuf::from(base);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     None
 }
 
