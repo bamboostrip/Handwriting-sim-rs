@@ -20,15 +20,22 @@ CLI 与 MCP 都只是 `handwrite_sim_api::agent` 的薄包装，**不复制任�
 
 ## 2. 启动
 
-```powershell
-# CLI
-cargo run -p handwrite-sim-cli -- capabilities
-cargo run -p handwrite-sim-cli -- list-fonts
+发布包的便携 zip 里带三个程序，**拿到 exe 就能用，不需要源码**：
 
-# MCP（stdio，直接给 Agent 客户端启动）
-cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-out
+| 程序 | 用途 |
+|---|---|
+| `handwrite-sim.exe` | 桌面界面 |
+| `handwrite-sim-cli.exe` | 命令行 / 脚本入口 |
+| `handwrite-sim-mcp.exe` | MCP stdio 服务（由 Agent 客户端启动） |
+
+在终端里直接运行（PowerShell 记得 `.\`）：
+
+```powershell
+.\handwrite-sim-cli.exe capabilities
+.\handwrite-sim-cli.exe list-fonts
 ```
 
+单文件 exe 升级包只包含桌面程序；要用 CLI / MCP 请下载便携 zip。
 MCP 客户端配置示例见 [`examples/agent/mcp-config.example.json`](../examples/agent/mcp-config.example.json)：
 
 ```json
@@ -40,6 +47,13 @@ MCP 客户端配置示例见 [`examples/agent/mcp-config.example.json`](../examp
     }
   }
 }
+```
+
+从源码开发时用等价的 cargo 命令：
+
+```powershell
+cargo run -p handwrite-sim-cli -- capabilities
+cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-out
 ```
 
 服务实现的 MCP 方法：`initialize`、`ping`、`tools/list`、`tools/call`；消息为每行一条 JSON-RPC 2.0。

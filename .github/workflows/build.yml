@@ -207,10 +207,18 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '8' }}
 
+      # Agent 入口（CLI / MCP）是独立控制台程序，与 GUI 一起打进便携包：
+      # 用户拿到 exe 即可用，不需要源码或 cargo。
+      - name: Build Agent binaries (CLI / MCP)
+        run: cargo build --release --locked -p handwrite-sim-cli -p handwrite-sim-mcp
+
       # macOS 可执行文件需 ad-hoc 签名，否则 Gatekeeper 会拦截
       - name: Ad-hoc sign (macOS)
         if: runner.os == 'macOS'
-        run: codesign --force --deep -s - "target/release/${{ matrix.exe_name }}"
+        run: |
+          for bin in "target/release/${{ matrix.exe_name }}" "target/release/handwrite-sim-cli" "target/release/handwrite-sim-mcp"; do
+            codesign --force --deep -s - "$bin"
+          done
 
       # 组装便携包：二进制 + 预设 + 背景 + 空 fonts 目录（用户自备字体）
       # 同时产出单文件 exe（老用户升级直接替换旧 exe，应用内自动更新优先使用）
@@ -222,6 +230,8 @@ jobs:
           Copy-Item -Recurse "backgrounds/*" "staging/backgrounds/"
           Copy-Item -Recurse "presets/*" "staging/presets/"
           Copy-Item "target/release/${{ matrix.exe_name }}" "staging/"
+          Copy-Item "target/release/handwrite-sim-cli.exe" "staging/"
+          Copy-Item "target/release/handwrite-sim-mcp.exe" "staging/"
           Copy-Item "packaging/fonts-README.txt" "staging/fonts/README.txt"
           Compress-Archive -Path "staging/*" -DestinationPath "${{ matrix.artifact }}.zip" -Force
           Copy-Item "target/release/${{ matrix.exe_name }}" "${{ matrix.artifact }}.exe"
@@ -235,7 +245,9 @@ jobs:
           cp -r backgrounds/. staging/backgrounds/
           cp -r presets/. staging/presets/
           cp "target/release/${{ matrix.exe_name }}" staging/
-          chmod +x "staging/${{ matrix.exe_name }}"
+          cp "target/release/handwrite-sim-cli" staging/
+          cp "target/release/handwrite-sim-mcp" staging/
+          chmod +x "staging/${{ matrix.exe_name }}" "staging/handwrite-sim-cli" "staging/handwrite-sim-mcp"
           cp packaging/fonts-README.txt staging/fonts/README.txt
           cd staging
           zip -r "../${{ matrix.artifact }}.zip" .
@@ -386,6 +398,8 @@ jobs:
           Copy-Item -Recurse "backgrounds/*" "staging/backgrounds/"
           Copy-Item -Recurse "presets/*" "staging/presets/"
           Copy-Item "extracted/handwrite-sim.exe" "staging/"
+          Copy-Item "extracted/handwrite-sim-cli.exe" "staging/"
+          Copy-Item "extracted/handwrite-sim-mcp.exe" "staging/"
           Copy-Item "packaging/fonts-README.txt" "staging/fonts/README.txt"
           Write-Host "Copying WebView2 runtime to staging/WebView2 ..."
           Copy-Item -Recurse -Force $runtimeDir "staging/WebView2"

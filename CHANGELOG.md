@@ -18,6 +18,7 @@
   - 新增 `handwrite-sim-mcp`：stdio MCP 服务（`initialize / ping / tools/list / tools/call`），工具与 CLI 一一对应。
   - 文件权限：读写限制在 `--allow-read` / `--allow-write` 根目录（含参数对象里的字体/背景路径），路径规范化防符号链接逃逸，默认不覆盖；MCP 工具调用有超时。
   - 文档与示例：`docs/agent-integration.md`、`examples/agent/`（MCP 配置、参数样例、端到端 PowerShell 脚本）。
+  - 发布便携包同时携带 `handwrite-sim-cli` / `handwrite-sim-mcp` 可执行文件：拿到 exe 即可使用，不需要源码或 cargo。
 
 - **Word 公式（OMML）导入**：导入 docx 时把 Word / WPS 公式编辑器写出的 OMML 转成 LaTeX（行内 `$…$` / 独立 `$$…$$`），
   直接进入公式管线，不再拍平成 `求-b2a的值`。覆盖分式、上下标、根式、定界符、矩阵、方程组、重音、上下划线、
