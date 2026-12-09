@@ -1,6 +1,6 @@
 [package]
 name = "handwrite-sim-cli"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "手写模拟器命令行接口：供脚本 / Agent 无 GUI 调用生成、导出与文档导入"
 license = "MIT"

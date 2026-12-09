@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "handwrite-sim"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "ab_glyph",
  "fast_image_resize",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "handwrite-sim-api"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "handwrite-sim",
  "serde",
@@ -1823,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "handwrite-sim-cli"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "handwrite-sim-api",
  "serde_json",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "handwrite-sim-mcp"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "handwrite-sim-api",
  "image",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "handwrite-sim-tauri"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "handwrite-sim",
  "handwrite-sim-api",

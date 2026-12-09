@@ -1,6 +1,6 @@
 [package]
 name = "handwrite-sim-mcp"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "手写模拟器 MCP 服务（stdio）：让 AI Agent 在授权目录内调用生成、导出与文档导入"
 license = "MIT"
