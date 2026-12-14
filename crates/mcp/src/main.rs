@@ -266,6 +266,19 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "import_markdown",
+            "description": "导入 Markdown 正文：返回 UiParams 同构的段落（标题字号 / 首行缩进 / 列表 / 代码块 / 表格 / 公式 / 图片占位），warnings 列出未支持语法。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "inputPath": { "type": "string" },
+                    "fontSize": { "type": "number" }
+                },
+                "required": ["inputPath"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "import_document",
             "description": "导入 PDF/Word 文档底图到 outDir，返回页面与区域（PDF 需要 pdfium）。",
             "inputSchema": {
@@ -380,6 +393,11 @@ fn call_tool(policy: &FilePolicy, name: &str, args: &Value, default_seed: u64) -
             let input = arg_str(args, "inputPath")?;
             let font_size = arg_font_size(args)?;
             agent::import_docx(policy, &input, font_size).and_then(json_value)
+        }
+        "import_markdown" => {
+            let input = arg_str(args, "inputPath")?;
+            let font_size = arg_font_size(args)?;
+            agent::import_markdown(policy, &input, font_size).and_then(json_value)
         }
         "import_document" => {
             let input = arg_str(args, "inputPath")?;
@@ -521,6 +539,7 @@ mod tests {
         std::fs::write(&file, b"not a docx").unwrap();
         for (name, arguments) in [
             ("import_docx", json!({"inputPath": file.to_string_lossy()})),
+            ("import_markdown", json!({"inputPath": file.to_string_lossy()})),
             (
                 "import_document",
                 json!({"inputPath": file.to_string_lossy(), "outDir": dir.path()}),
@@ -893,5 +912,33 @@ mod tests {
         .unwrap();
         assert_eq!(payload["mathReport"]["equations"], 9);
         assert!(!payload["paragraphs"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn import_markdown_fixture_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.md");
+        std::fs::write(&file, "# 标题\n\n正文 $x^2$\n\n- 列表项\n").unwrap();
+        let policy = FilePolicy::new(
+            vec![dir.path().to_path_buf()],
+            Vec::new(),
+            false,
+        )
+        .unwrap();
+        let payload = call_tool(
+            &policy,
+            "import_markdown",
+            &json!({"inputPath": file, "fontSize": 36.0}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(payload["paragraphs"][0]["text"], "标题");
+        assert_eq!(payload["paragraphs"][1]["indentEm"], 2.0);
+        assert!(payload["paragraphs"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("$x^2$"));
+        assert_eq!(payload["paragraphs"][2]["text"], "· 列表项");
+        assert_eq!(payload["warnings"].as_array().unwrap().len(), 0);
     }
 }

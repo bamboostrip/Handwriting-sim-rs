@@ -37,6 +37,13 @@ export interface DocxImportOutput {
   mathReport?: DocxMathReport;
 }
 
+/** Markdown 导入结果（对应 crate 的 MarkdownImportOutput）。 */
+export interface MarkdownImportOutput {
+  paragraphs: UiParagraph[];
+  /** 未支持语法的提示（例如 `<newpage>` 暂不支持强制分页） */
+  warnings?: string[];
+}
+
 export interface DocumentImportResult {
   pages: string[];
   regions: UiRegion[];

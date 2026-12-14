@@ -23,6 +23,7 @@ const USAGE: &str = "\
   export-pdf                       导出 PDF 到 --out 文件
   measure                          测量含公式区域所需高度
   import-docx                      导入 Word 正文（文字路径）
+  import-markdown                  导入 Markdown 正文（标题/列表/表格/公式/图片占位）
   import-document                  导入 PDF/Word 文档底图到 --out 目录
   list-fonts                       列出系统字体
   detect-grid                      识别背景稿纸的格子（--background）
@@ -34,8 +35,8 @@ const USAGE: &str = "\
   --seed <整数>                    渲染随机种子（默认 0）
   --font <路径>                    覆盖参数里的 fontPath
   --background <路径>              覆盖参数里的 backgroundPath；detect-grid 用它指定背景
-  --out-params <文件>              import-docx 时额外写出一份可直接使用的 UiParams
-  --font-size <数值>               import-docx 的渲染字号（默认 36）
+  --out-params <文件>              import-docx / import-markdown 时额外写出一份可直接使用的 UiParams
+  --font-size <数值>               import-docx / import-markdown 的渲染字号（默认 36）
   --extract-regions                import-document 时识别高亮填空区域（默认）
   --no-extract-regions             import-document 时只出底图
   --overwrite                      允许覆盖已有文件
@@ -203,6 +204,26 @@ pub fn run(args: &[String]) -> Result<serde_json::Value, String> {
                 let p = UiParams {
                     font_path: o.font.clone().unwrap_or_default(),
                     background_path: o.background.clone().unwrap_or_default(),
+                    font_size: o.font_size,
+                    text: String::new(),
+                    paragraphs: out.paragraphs.clone(),
+                    ..UiParams::default()
+                };
+                let path = policy.write_file(params_path)?;
+                let bytes = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("写入参数文件失败 {}：{e}", path.display()))?;
+            }
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        }
+        "import-markdown" => {
+            let input = required(o.input.as_ref(), "--input")?;
+            let out = agent::import_markdown(&policy, input, o.font_size)?;
+            if let Some(params_path) = &o.out_params {
+                let p = UiParams {
+                    font_path: o.font.clone().unwrap_or_default(),
+                    background_path: o.background.clone().unwrap_or_default(),
+                    font_size: o.font_size,
                     text: String::new(),
                     paragraphs: out.paragraphs.clone(),
                     ..UiParams::default()
@@ -261,6 +282,39 @@ mod tests {
     fn parses_out_params() {
         let o = parse(&args("import-docx --input a.docx --out-params p.json")).unwrap();
         assert_eq!(o.out_params.as_deref(), Some("p.json"));
+    }
+
+    #[test]
+    fn import_markdown_writes_out_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("a.md");
+        std::fs::write(&md, "# 标题\n\n正文\n").unwrap();
+        let out_params = dir.path().join("p.json");
+        let s = |v: &str| v.to_string();
+        let out = run(&[
+            s("import-markdown"),
+            s("--input"),
+            md.display().to_string(),
+            s("--out-params"),
+            out_params.display().to_string(),
+            s("--font-size"),
+            s("30"),
+            s("--font"),
+            s("C:/x.ttf"),
+            s("--background"),
+            s("C:/bg.png"),
+            s("--allow-read"),
+            dir.path().display().to_string(),
+            s("--allow-write"),
+            dir.path().display().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(out["paragraphs"].as_array().unwrap().len(), 2);
+        let p: UiParams =
+            serde_json::from_str(&std::fs::read_to_string(&out_params).unwrap()).unwrap();
+        assert_eq!(p.paragraphs.len(), 2);
+        assert_eq!(p.font_path, "C:/x.ttf");
+        assert_eq!(p.font_size, 30.0);
     }
 
     #[test]

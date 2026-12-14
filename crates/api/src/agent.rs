@@ -11,11 +11,11 @@
 
 use std::path::{Path, PathBuf};
 
-use handwrite_sim::core::{doc_render, docx_io, engine, models};
+use handwrite_sim::core::{doc_render, docx_io, engine, markdown_io, models};
 use serde::Serialize;
 
 use crate::checked_params;
-use crate::params::{self, DocxImportOutput, UiParams, UiRegion};
+use crate::params::{self, DocxImportOutput, MarkdownImportOutput, UiParams, UiRegion};
 use crate::system_fonts::{self, SystemFontItem};
 
 // ---------------------------------------------------------------- 权限
@@ -277,6 +277,7 @@ pub fn capabilities() -> serde_json::Value {
             "export_pdf",
             "measure_regions",
             "import_docx",
+            "import_markdown",
             "import_document",
             "list_fonts",
             "detect_grid",
@@ -452,6 +453,26 @@ pub fn import_docx(
     })
 }
 
+/// 导入 Markdown 正文：转成与桌面端同构的段落（标题字号 / 首行缩进 / 表格 /
+/// 公式 / 图片占位等），返回段落与未能支持语法的提示。
+pub fn import_markdown(
+    policy: &FilePolicy,
+    path: &str,
+    font_size: f32,
+) -> Result<MarkdownImportOutput, String> {
+    let font_size = if font_size.is_finite() && font_size > 0.0 { font_size } else { 36.0 };
+    let path = policy.read_path(path)?;
+    let imported = markdown_io::load_paragraphs(&path, font_size)?;
+    Ok(MarkdownImportOutput {
+        paragraphs: imported
+            .paragraphs
+            .iter()
+            .map(|p| params::UiParagraph::from_paragraph_with_font_size(p, font_size))
+            .collect(),
+        warnings: imported.warnings,
+    })
+}
+
 /// 导入文档底图（PDF/docx）到 `out_dir`，返回页面与区域。
 pub fn import_document(
     policy: &FilePolicy,
@@ -576,7 +597,29 @@ mod tests {
         let cap = capabilities();
         let ops = cap["operations"].as_array().unwrap();
         assert!(ops.iter().any(|v| v == "render_preview"));
+        assert!(ops.iter().any(|v| v == "import_markdown"));
         assert_eq!(cap["protocols"][0], "mcp-stdio");
+    }
+
+    #[test]
+    fn import_markdown_returns_ui_paragraphs_and_respects_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.md");
+        std::fs::write(&file, "# 标题\n\n正文 $x^2$\n\n- 项\n").unwrap();
+        let policy = temp_policy(dir.path(), false);
+        let out = import_markdown(&policy, &file.to_string_lossy(), 36.0).unwrap();
+        assert_eq!(out.paragraphs.len(), 3, "标题 + 正文 + 列表项");
+        assert_eq!(out.paragraphs[0].runs[0].style.font_size, Some(57.6));
+        assert_eq!(out.paragraphs[1].indent_em, 2.0);
+        assert!(out.paragraphs[1].text.contains("$x^2$"));
+        assert_eq!(out.paragraphs[2].text, "· 项");
+        assert!(out.warnings.is_empty());
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("x.md");
+        std::fs::write(&outside_file, "x").unwrap();
+        let err = import_markdown(&policy, &outside_file.to_string_lossy(), 36.0).unwrap_err();
+        assert!(err.contains("拒绝读取"), "{err}");
     }
 
     #[test]

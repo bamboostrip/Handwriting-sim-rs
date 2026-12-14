@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use handwrite_sim::core::{doc_render, docx_io, engine, models, presets};
+use handwrite_sim::core::{doc_render, docx_io, engine, markdown_io, models, presets};
 use handwrite_sim_api::{params, system_fonts};
 use params::UiParams;
 use serde::Serialize;
@@ -296,6 +296,27 @@ fn import_docx(path: String, font_size: f32) -> Result<params::DocxImportOutput,
     })
 }
 
+/// 导入 Markdown：解析为与 UiParams 同构的段落（标题/列表/表格/公式/图片占位）。
+/// async（线程池执行）：大文档解析可能耗时，避免卡 WebView 主线程。
+#[tauri::command(async)]
+fn import_markdown(
+    path: String,
+    font_size: f32,
+) -> Result<params::MarkdownImportOutput, String> {
+    let font_size = if font_size.is_finite() && font_size > 0.0 { font_size } else { 36.0 };
+    let imported = markdown_io::load_paragraphs(Path::new(path.trim()), font_size)
+        .map_err(|e| format!("导入 Markdown 失败：{e}"))?;
+    let paragraphs = imported
+        .paragraphs
+        .iter()
+        .map(|p| params::UiParagraph::from_paragraph_with_font_size(p, font_size))
+        .collect();
+    Ok(params::MarkdownImportOutput {
+        paragraphs,
+        warnings: imported.warnings,
+    })
+}
+
 /// 导入 PDF/DOCX 文档底图：后台栅格化为 200 DPI 逐页 PNG，可选是否自动识别提取 TextRegion 区域列表。
 /// async（线程池执行）：docx 需经 Word/PowerShell 转 PDF（最长可达数分钟），
 /// 同步执行会一直冻结整个窗口；串行锁保持同一时间只有一个导入在跑。
@@ -535,7 +556,8 @@ pub fn run() {
             open_url,
             get_system_theme,
             list_system_fonts,
-            detect_grid
+            detect_grid,
+            import_markdown
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::ThemeChanged(theme) = event {

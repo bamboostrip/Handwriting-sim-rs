@@ -47,6 +47,8 @@ ratex-parser = { version = "0.1.16", default-features = false }
 ratex-layout = { version = "0.1.16", default-features = false }
 # KaTeX 字体（SIL OFL 1.1）：仅作公式里手写字体缺字时的兜底，见 §2.2 T3。
 ratex-katex-fonts = "0.1.16"
+# 原生 Markdown 导入（CommonMark/GFM 解析；MIT）：只取事件解析器，不要自带 HTML 渲染与 CLI。
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

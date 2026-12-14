@@ -9,6 +9,7 @@ pub mod engine;
 pub mod font;
 pub mod grid;
 pub mod layout;
+pub mod markdown_io;
 pub mod math_render;
 pub mod math_scan;
 pub mod models;

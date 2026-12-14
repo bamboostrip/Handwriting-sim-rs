@@ -63,6 +63,15 @@ pub struct DocxImportOutput {
     pub math_report: DocxMathReport,
 }
 
+/// Markdown 导入结果：段落直接复用 `UiParagraph`，另有未能支持语法的提示。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownImportOutput {
+    pub paragraphs: Vec<UiParagraph>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentImportResult {

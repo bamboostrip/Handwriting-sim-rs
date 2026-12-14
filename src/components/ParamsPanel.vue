@@ -40,6 +40,7 @@ import {
   fileName,
   importDocx,
   importDocument,
+  importMarkdown,
   loadPanelCollapseState,
   loadPresetFromDialog,
   openTextEditor,
@@ -265,6 +266,15 @@ function dismissImportNotice(): void {
               <NButton size="small" @click="importDocx()">导入 Word 正文 (.docx)</NButton>
             </div>
             <div class="import-entry-desc">导入为待处理文本，保留文档中的对齐、缩进与高亮 / 角色标记</div>
+          </div>
+
+          <div class="import-entry">
+            <div class="import-entry-head">
+              <NButton size="small" @click="importMarkdown()">导入 Markdown (.md)</NButton>
+            </div>
+            <div class="import-entry-desc">
+              标题、段落、引用、列表、代码块、表格、行内 / 块级公式与图片占位；粗体 / 斜体保留文字
+            </div>
           </div>
 
           <div class="import-entry">

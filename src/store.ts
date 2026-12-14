@@ -1730,6 +1730,79 @@ export async function importDocx(): Promise<void> {
   }
 }
 
+/**
+ * 导入 Markdown 正文：后端解析成段落（标题字号 / 首行缩进 / 列表 / 代码块 /
+ * 表格 / 公式 / 图片占位），前端按与 docx 导入相同的方式覆盖当前正文。
+ */
+export async function importMarkdown(): Promise<void> {
+  const p = await dialogs.pickMarkdown();
+  if (!p) return;
+  await ensureUsableFont();
+  store.importNotice = "";
+  store.importNoticeWarn = false;
+
+  // Markdown 正文会覆盖当前内容：文档/区域/图形/已输入文字任一存在时都先确认
+  const hadDoc = (store.docPages?.length ?? 0) > 0;
+  const hadRegions = store.regions.length > 0;
+  const hadShapes = store.shapes.length > 0;
+  const hadText = hasTextContent();
+  if (hadDoc || hadRegions || hadShapes || hadText) {
+    const ok = await confirmReplaceContent();
+    if (!ok) return;
+  }
+
+  try {
+    const res = await api.importMarkdown(p, num(store.fontSize, 36));
+    const rows = res.paragraphs ?? [];
+    if (rows.length === 0) {
+      store.status = "导入 Markdown 失败：文件中没有可导入的正文";
+      return;
+    }
+    setParagraphs(
+      rows.map((row) =>
+        newPara(
+          cleanText(row.text),
+          (row.align ?? 0) as 0 | 1 | 2,
+          row.indentEm ?? 0,
+          row.runs?.map((r) => ({
+            text: cleanText(r.text),
+            style: r.style ? { ...r.style } : undefined,
+          })),
+        ),
+      ),
+    );
+
+    // 与 docx 导入一致：导入成功后退出文档模式 / 清理旧纸上的区域与图形
+    if (hadDoc) {
+      store.docPages = null;
+      store.docStatus = "";
+      store.backgroundPath = "";
+      await ensureUsableBackground();
+    }
+    if (hadRegions || hadShapes) {
+      store.regions.splice(0);
+      store.editingIndex = -1;
+      store.highlightIndex = -1;
+      store.selectedRegionIndex = -1;
+      store.shapes.splice(0);
+      store.shapeMode = false;
+      store.selectedShapeIndex = -1;
+    }
+
+    focusPara(store.paragraphs[0].id, 0);
+    const warnings = res.warnings ?? [];
+    store.importNotice = warnings.join("；");
+    store.importNoticeWarn = warnings.length > 0;
+    store.status =
+      warnings.length > 0
+        ? `已导入 Markdown：${rows.length} 个段落（${warnings.join("；")}）`
+        : `已导入 Markdown：${rows.length} 个段落`;
+    scheduleRender();
+  } catch (e) {
+    store.status = `导入 Markdown 失败：${e}`;
+  }
+}
+
 export async function importDocument(): Promise<void> {
   const p = await dialogs.pickDocument();
   if (!p) return;

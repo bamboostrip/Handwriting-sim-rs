@@ -11,6 +11,7 @@ import type {
   DownloadProgressPayload,
   FormulaPreviewArgs,
   GridDetection,
+  MarkdownImportOutput,
   PresetItem,
   PngPage,
   RegionMeasure,
@@ -39,6 +40,9 @@ export const api = {
   /** 返回 DocxImportOutput（段落文本、对齐、首行缩进 em、富文本 Runs 与检测到的文档字体） */
   importDocx: (path: string, fontSize: number) =>
     invoke<DocxImportOutput>("import_docx", { path, fontSize }),
+  /** 导入 Markdown：返回与 UiParams 同构的段落与未支持语法提示 */
+  importMarkdown: (path: string, fontSize: number) =>
+    invoke<MarkdownImportOutput>("import_markdown", { path, fontSize }),
   importDocument: (path: string, extractRegions?: boolean) =>
     invoke<DocumentImportResult>("import_document", { path, extractRegions }),
   listPresets: () => invoke<PresetItem[]>("list_presets"),
@@ -83,6 +87,7 @@ const filters = {
   font: [{ name: "字体文件", extensions: ["ttf", "ttc", "otf"] }],
   image: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
   docx: [{ name: "Word 文档", extensions: ["docx"] }],
+  markdown: [{ name: "Markdown", extensions: ["md", "markdown", "txt"] }],
   document: [{ name: "文档", extensions: ["pdf", "docx"] }],
   preset: [{ name: "预设", extensions: ["json"] }],
   pdf: [{ name: "PDF", extensions: ["pdf"] }],
@@ -92,6 +97,7 @@ export const dialogs = {
   pickFont: () => open({ filters: filters.font, multiple: false }),
   pickImage: () => open({ filters: filters.image, multiple: false }),
   pickDocx: () => open({ filters: filters.docx, multiple: false }),
+  pickMarkdown: () => open({ filters: filters.markdown, multiple: false }),
   pickDocument: () => open({ filters: filters.document, multiple: false }),
   pickPreset: () => open({ filters: filters.preset, multiple: false }),
   savePresetAs: (defaultDir: string) =>

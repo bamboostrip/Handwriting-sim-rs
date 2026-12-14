@@ -84,6 +84,7 @@ cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-ou
 | `export_pdf` | `export-pdf --params p.json --out FILE.pdf` | `params`, `outPath`, `seed?` | PDF 路径 |
 | `measure_regions` | `measure --params p.json` | `params`, `seed?` | 含公式区域所需高度 |
 | `import_docx` | `import-docx --input FILE.docx [--out-params p.json]` | `inputPath`, `fontSize?` | 段落 + Word 公式报告 |
+| `import_markdown` | `import-markdown --input FILE.md [--out-params p.json]` | `inputPath`, `fontSize?` | UiParams 同构段落 + `warnings`（未支持语法） |
 | `import_document` | `import-document --input FILE --out DIR` | `inputPath`, `outDir`, `extractRegions?` | 页面、区域、OMML 计数 |
 | `list_fonts` | `list-fonts` | — | 系统字体列表 |
 | `detect_grid` | `detect-grid --background FILE` | `backgroundPath` | 稿纸格子（格宽 / 行步进 / 原点 / 格数）；无方格返回 `null` |
@@ -92,6 +93,11 @@ CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路�
 
 `detect_grid` 的结果可以直接写进 `params.grid`（`{ x0, y0, cellW, rowStep, cellH, cols, rows, center }`），
 开启后正文按「一字一格」排版（纯文本路径；段落模式忽略）。
+
+`import_markdown` 把 Markdown 转成与桌面端编辑器同构的段落（标题按级别放大字号、正文首行缩进
+2 字符、引用、有序/无序/任务列表、代码块、表格、行内/块级公式、图片占位、`<br>`/`<p>`/`<noindent>`/`<img>`）。
+粗体/斜体/删除线只保留文字；表格按等宽文本近似排版；`<newpage>` 暂不支持强制分页，会在 `warnings` 中提示。
+`--out-params` 写出的参数文件可直接交给 `render` / `export-pdf`，并参与现有公式与手写排版链路。
 
 ## 5. 参数格式
 
