@@ -33,6 +33,8 @@ fn markdown_import_renders_headings_lists_tables_code_and_formulas() {
 
 单摆周期满足 $T=2\\pi\\sqrt{l/g}$，因此：
 
+行内代码里的 `$\\frac{$` 不应触发公式诊断。
+
 $$
 g=\\frac{4\\pi^2 l}{T^2}
 $$
@@ -54,6 +56,7 @@ $$
 ```rust
 fn main() {
     println!(\"hi\");
+    println!(\"$\\frac{$\");
 }
 ```
 

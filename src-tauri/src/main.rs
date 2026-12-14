@@ -303,7 +303,11 @@ fn import_markdown(
     path: String,
     font_size: f32,
 ) -> Result<params::MarkdownImportOutput, String> {
-    let font_size = if font_size.is_finite() && font_size > 0.0 { font_size } else { 36.0 };
+    let font_size = if font_size.is_finite() && font_size > 0.0 {
+        font_size.max(1.0)
+    } else {
+        36.0
+    };
     let imported = markdown_io::load_paragraphs(Path::new(path.trim()), font_size)
         .map_err(|e| format!("导入 Markdown 失败：{e}"))?;
     let paragraphs = imported

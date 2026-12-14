@@ -937,7 +937,7 @@ mod tests {
         assert!(payload["paragraphs"][1]["text"]
             .as_str()
             .unwrap()
-            .contains("$x^2$"));
+            .contains("\\(x^2\\)"));
         assert_eq!(payload["paragraphs"][2]["text"], "· 列表项");
         assert_eq!(payload["warnings"].as_array().unwrap().len(), 0);
     }

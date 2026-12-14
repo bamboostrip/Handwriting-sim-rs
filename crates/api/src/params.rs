@@ -35,6 +35,8 @@ pub struct UiTextRunStyle {
     pub font_size: Option<f32>,
     pub fill: Option<String>, // #RRGGBB
     pub printed: bool,
+    /// 不参与公式扫描（代码块 / 行内代码；缺省 false）
+    pub no_math: bool,
 }
 
 impl From<&TextRunStyle> for UiTextRunStyle {
@@ -49,6 +51,7 @@ impl From<&TextRunStyle> for UiTextRunStyle {
                 .fill
                 .map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])),
             printed: s.printed,
+            no_math: s.no_math,
         }
     }
 }
@@ -583,6 +586,7 @@ impl UiParams {
                                 font_size: r.style.font_size,
                                 fill,
                                 printed: r.style.printed,
+                                no_math: r.style.no_math,
                             },
                         })
                     })
@@ -650,6 +654,7 @@ impl UiParams {
                                         font_size: r.style.font_size,
                                         fill,
                                         printed: r.style.printed,
+                                        no_math: r.style.no_math,
                                     },
                                 })
                             })
@@ -883,6 +888,7 @@ mod tests {
                                 font_size: Some(28.0),
                                 fill: Some("#00ff00".into()),
                                 printed: false,
+                                no_math: false,
                             },
                         },
                         UiTextRun {
@@ -895,6 +901,7 @@ mod tests {
                                 font_size: None,
                                 fill: None,
                                 printed: true,
+                                no_math: false,
                             },
                         },
                     ],

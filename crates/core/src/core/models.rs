@@ -296,6 +296,9 @@ pub struct TextRunStyle {
     /// 是否为印刷体（默认 false）。
     #[serde(default)]
     pub printed: bool,
+    /// 本片段不参与 `$…$` / `\(…\)` 公式扫描（Markdown 代码块、行内代码用）。
+    #[serde(default)]
+    pub no_math: bool,
 }
 
 impl TextRunStyle {
@@ -914,6 +917,7 @@ mod tests {
             font_size: Some(28.0),
             fill: Some([255, 0, 0]),
             printed: true,
+            no_math: true,
         };
         let run = TextRun::new("测试片段", style.clone());
 
@@ -928,6 +932,7 @@ mod tests {
         assert_eq!(deserialized.style.font_size, Some(28.0));
         assert_eq!(deserialized.style.fill, Some([255, 0, 0]));
         assert!(deserialized.style.printed);
+        assert!(deserialized.style.no_math);
 
         // Test default deserialization from minimal json
         let minimal_json = r#"{"text":"简单文本"}"#;

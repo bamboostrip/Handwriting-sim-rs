@@ -460,7 +460,11 @@ pub fn import_markdown(
     path: &str,
     font_size: f32,
 ) -> Result<MarkdownImportOutput, String> {
-    let font_size = if font_size.is_finite() && font_size > 0.0 { font_size } else { 36.0 };
+    let font_size = if font_size.is_finite() && font_size > 0.0 {
+        font_size.max(1.0)
+    } else {
+        36.0
+    };
     let path = policy.read_path(path)?;
     let imported = markdown_io::load_paragraphs(&path, font_size)?;
     Ok(MarkdownImportOutput {
@@ -611,7 +615,7 @@ mod tests {
         assert_eq!(out.paragraphs.len(), 3, "标题 + 正文 + 列表项");
         assert_eq!(out.paragraphs[0].runs[0].style.font_size, Some(57.6));
         assert_eq!(out.paragraphs[1].indent_em, 2.0);
-        assert!(out.paragraphs[1].text.contains("$x^2$"));
+        assert!(out.paragraphs[1].text.contains("\\(x^2\\)"));
         assert_eq!(out.paragraphs[2].text, "· 项");
         assert!(out.warnings.is_empty());
 

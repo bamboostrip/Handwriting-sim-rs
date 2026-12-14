@@ -71,6 +71,7 @@ function extractRunsFromNode(
   parentFontPath?: string | null,
   parentFontFamily?: string | null,
   parentFontSize?: number | null,
+  parentNoMath = false,
 ): UiTextRun[] {
   const result: UiTextRun[] = [];
 
@@ -87,6 +88,7 @@ function extractRunsFromNode(
           fontPath: parentFontPath ?? null,
           fontFamily: parentFontFamily ?? null,
           fontSize: parentFontSize ?? null,
+          noMath: parentNoMath,
         },
       });
     }
@@ -106,6 +108,7 @@ function extractRunsFromNode(
     let fontPath = parentFontPath ?? null;
     let fontFamily = parentFontFamily ?? null;
     let fontSize = parentFontSize ?? null;
+    let noMath = parentNoMath;
 
     if (el.dataset.role !== undefined) {
       const parsed = parseInt(el.dataset.role, 10);
@@ -147,10 +150,23 @@ function extractRunsFromNode(
       const parsed = parseFloat(el.dataset.fontSize);
       if (!isNaN(parsed)) fontSize = parsed;
     }
+    if (el.dataset.noMath === "1") {
+      noMath = true;
+    }
 
     for (const child of Array.from(el.childNodes)) {
       result.push(
-        ...extractRunsFromNode(child, roleId, printed, highlight, fill, fontPath, fontFamily, fontSize),
+        ...extractRunsFromNode(
+          child,
+          roleId,
+          printed,
+          highlight,
+          fill,
+          fontPath,
+          fontFamily,
+          fontSize,
+          noMath,
+        ),
       );
     }
   }
@@ -178,6 +194,8 @@ function mergeAdjacentRuns(runs: UiTextRun[]): UiTextRun[] {
     const curFontFamily = run.style?.fontFamily ?? null;
     const prevFontSize = prev?.style?.fontSize ?? null;
     const curFontSize = run.style?.fontSize ?? null;
+    const prevNoMath = Boolean(prev?.style?.noMath);
+    const curNoMath = Boolean(run.style?.noMath);
 
     if (
       prev &&
@@ -187,7 +205,8 @@ function mergeAdjacentRuns(runs: UiTextRun[]): UiTextRun[] {
       prevFill === curFill &&
       prevFontPath === curFontPath &&
       prevFontFamily === curFontFamily &&
-      prevFontSize === curFontSize
+      prevFontSize === curFontSize &&
+      prevNoMath === curNoMath
     ) {
       prev.text += run.text;
     } else {
@@ -201,6 +220,7 @@ function mergeAdjacentRuns(runs: UiTextRun[]): UiTextRun[] {
           fontPath: curFontPath,
           fontFamily: curFontFamily,
           fontSize: curFontSize,
+          noMath: curNoMath,
         },
       });
     }
@@ -231,8 +251,17 @@ function renderRowContent(row: HTMLElement, p: Para): void {
       const fontPath = run.style?.fontPath ?? null;
       const fontFamily = run.style?.fontFamily ?? null;
       const fontSize = run.style?.fontSize ?? null;
+      const noMath = Boolean(run.style?.noMath);
 
-      if (effectiveRole > 0 || highlight || fill || fontPath || fontFamily || fontSize != null) {
+      if (
+        effectiveRole > 0 ||
+        highlight ||
+        fill ||
+        fontPath ||
+        fontFamily ||
+        fontSize != null ||
+        noMath
+      ) {
         const span = document.createElement("span");
         const tagClass = getRoleTagClass(effectiveRole, highlight);
         span.className = `run-tag ${tagClass}`;
@@ -242,6 +271,7 @@ function renderRowContent(row: HTMLElement, p: Para): void {
         if (fontPath) span.dataset.fontPath = fontPath;
         if (fontFamily) span.dataset.fontFamily = fontFamily;
         if (fontSize != null) span.dataset.fontSize = String(fontSize);
+        if (noMath) span.dataset.noMath = "1";
         span.title = getRoleTagTitle(effectiveRole, highlight, fill);
 
         // Apply dynamic color style if custom highlight or role badge
@@ -315,6 +345,8 @@ function syncStoreToDom(force = false): void {
         const sFf = storeRuns[j].style?.fontFamily ?? null;
         const mFs = merged[j].style?.fontSize ?? null;
         const sFs = storeRuns[j].style?.fontSize ?? null;
+        const mNm = Boolean(merged[j].style?.noMath);
+        const sNm = Boolean(storeRuns[j].style?.noMath);
         if (
           mRole !== sRole ||
           mPr !== sPr ||
@@ -322,7 +354,8 @@ function syncStoreToDom(force = false): void {
           mFill !== sFill ||
           mFp !== sFp ||
           mFf !== sFf ||
-          mFs !== sFs
+          mFs !== sFs ||
+          mNm !== sNm
         ) {
           return false;
         }
@@ -415,7 +448,11 @@ function syncDomToStore(): void {
         (r.style?.roleId ?? 0) > 0 ||
         r.style?.printed ||
         Boolean(r.style?.highlight) ||
-        Boolean(r.style?.fill),
+        Boolean(r.style?.fill) ||
+        Boolean(r.style?.fontPath) ||
+        Boolean(r.style?.fontFamily) ||
+        r.style?.fontSize != null ||
+        Boolean(r.style?.noMath),
     );
 
     let rawText = el.innerText.replace(/\r?\n$/, "");
@@ -599,6 +636,10 @@ function applyRoleToSelection(roleId: number): void {
       printed: boolean;
       highlight: string | null;
       fill: string | null;
+      fontPath: string | null;
+      fontFamily: string | null;
+      fontSize: number | null;
+      noMath: boolean;
     }[] = [];
 
     if (extracted.length > 0) {
@@ -607,14 +648,38 @@ function applyRoleToSelection(roleId: number): void {
         const rPr = Boolean(r.style?.printed || rId === 1);
         const rHl = r.style?.highlight ?? null;
         const rFill = r.style?.fill ?? null;
+        const rFp = r.style?.fontPath ?? null;
+        const rFf = r.style?.fontFamily ?? null;
+        const rFs = r.style?.fontSize ?? null;
+        const rNm = Boolean(r.style?.noMath);
         for (const ch of r.text) {
-          charRuns.push({ char: ch, roleId: rId, printed: rPr, highlight: rHl, fill: rFill });
+          charRuns.push({
+            char: ch,
+            roleId: rId,
+            printed: rPr,
+            highlight: rHl,
+            fill: rFill,
+            fontPath: rFp,
+            fontFamily: rFf,
+            fontSize: rFs,
+            noMath: rNm,
+          });
         }
       }
     } else {
       const txt = row.textContent || "";
       for (const ch of txt) {
-        charRuns.push({ char: ch, roleId: 0, printed: false, highlight: null, fill: null });
+        charRuns.push({
+          char: ch,
+          roleId: 0,
+          printed: false,
+          highlight: null,
+          fill: null,
+          fontPath: null,
+          fontFamily: null,
+          fontSize: null,
+          noMath: false,
+        });
       }
     }
 
@@ -642,7 +707,11 @@ function applyRoleToSelection(roleId: number): void {
         (last.style?.roleId ?? 0) === cr.roleId &&
         Boolean(last.style?.printed) === cr.printed &&
         (last.style?.highlight ?? null) === (cr.highlight ?? null) &&
-        (last.style?.fill ?? null) === (cr.fill ?? null)
+        (last.style?.fill ?? null) === (cr.fill ?? null) &&
+        (last.style?.fontPath ?? null) === cr.fontPath &&
+        (last.style?.fontFamily ?? null) === cr.fontFamily &&
+        (last.style?.fontSize ?? null) === cr.fontSize &&
+        Boolean(last.style?.noMath) === cr.noMath
       ) {
         last.text += cr.char;
       } else {
@@ -653,6 +722,10 @@ function applyRoleToSelection(roleId: number): void {
             printed: cr.printed,
             highlight: cr.highlight ?? null,
             fill: cr.fill ?? null,
+            fontPath: cr.fontPath,
+            fontFamily: cr.fontFamily,
+            fontSize: cr.fontSize,
+            noMath: cr.noMath,
           },
         });
       }
@@ -666,7 +739,11 @@ function applyRoleToSelection(roleId: number): void {
         (r.style?.roleId ?? 0) > 0 ||
         r.style?.printed ||
         Boolean(r.style?.highlight) ||
-        Boolean(r.style?.fill),
+        Boolean(r.style?.fill) ||
+        Boolean(r.style?.fontPath) ||
+        Boolean(r.style?.fontFamily) ||
+        r.style?.fontSize != null ||
+        Boolean(r.style?.noMath),
     );
 
     const updatedPara: Para = existingPara

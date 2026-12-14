@@ -97,7 +97,8 @@ CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路�
 `import_markdown` 把 Markdown 转成与桌面端编辑器同构的段落（标题按级别放大字号、正文首行缩进
 2 字符、引用、有序/无序/任务列表、代码块、表格、行内/块级公式、图片占位、`<br>`/`<p>`/`<noindent>`/`<img>`）。
 粗体/斜体/删除线只保留文字；表格按等宽文本近似排版；`<newpage>` 暂不支持强制分页，会在 `warnings` 中提示。
-`--out-params` 写出的参数文件可直接交给 `render` / `export-pdf`，并参与现有公式与手写排版链路。
+配合 `--font` 与 `--background` 时，`--out-params` 写出的参数文件可直接交给 `render` / `export-pdf`
+（否则需自行补全 `fontPath` / `backgroundPath`），并参与现有公式与手写排版链路。
 
 ## 5. 参数格式
 

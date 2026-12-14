@@ -8,6 +8,8 @@ export interface UiTextRunStyle {
   fontSize?: number | null;
   fill?: string | null;
   printed?: boolean;
+  /** 不参与 $…$ / \(…\) 公式扫描（代码/行内代码） */
+  noMath?: boolean;
 }
 
 export interface UiTextRun {

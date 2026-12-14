@@ -218,12 +218,18 @@ pub fn run(args: &[String]) -> Result<serde_json::Value, String> {
         }
         "import-markdown" => {
             let input = required(o.input.as_ref(), "--input")?;
-            let out = agent::import_markdown(&policy, input, o.font_size)?;
+            // 与后端一致的非法字号兜底：输出参数里的 font_size 要与段落字号/缩进同源。
+            let font_size = if o.font_size.is_finite() && o.font_size > 0.0 {
+                o.font_size.max(1.0)
+            } else {
+                36.0
+            };
+            let out = agent::import_markdown(&policy, input, font_size)?;
             if let Some(params_path) = &o.out_params {
                 let p = UiParams {
                     font_path: o.font.clone().unwrap_or_default(),
                     background_path: o.background.clone().unwrap_or_default(),
-                    font_size: o.font_size,
+                    font_size,
                     text: String::new(),
                     paragraphs: out.paragraphs.clone(),
                     ..UiParams::default()

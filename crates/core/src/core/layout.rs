@@ -661,7 +661,7 @@ pub fn layout_paragraph_styled_with_math<'f>(
         // 公式：按 §2.1 把 run 文字切成 文字 | 公式，公式压成一个不可拆项。
         // 解析失败 → 记一条诊断，并把 `$…$` 源码原样按普通文字排。
         // 开关打开时一律走扫描器（`\$` 才会还原成普通 `$`）。
-        if math.is_some() {
+        if math.is_some() && !style.no_math {
             for seg in math_scan::scan(&run.text) {
                 match seg {
                     math_scan::Segment::Text(text) => {
