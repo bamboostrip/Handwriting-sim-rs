@@ -253,39 +253,40 @@ function renderRowContent(row: HTMLElement, p: Para): void {
       const fontSize = run.style?.fontSize ?? null;
       const noMath = Boolean(run.style?.noMath);
 
-      if (
+      const needsBadge =
         effectiveRole > 0 ||
         highlight ||
         fill ||
         fontPath ||
         fontFamily ||
-        fontSize != null ||
-        noMath
-      ) {
+        fontSize != null;
+      if (needsBadge || noMath) {
         const span = document.createElement("span");
-        const tagClass = getRoleTagClass(effectiveRole, highlight);
-        span.className = `run-tag ${tagClass}`;
         span.dataset.role = String(effectiveRole);
-        if (highlight) span.dataset.highlight = highlight;
-        if (fill) span.dataset.fill = fill;
-        if (fontPath) span.dataset.fontPath = fontPath;
-        if (fontFamily) span.dataset.fontFamily = fontFamily;
-        if (fontSize != null) span.dataset.fontSize = String(fontSize);
         if (noMath) span.dataset.noMath = "1";
-        span.title = getRoleTagTitle(effectiveRole, highlight, fill);
+        if (needsBadge) {
+          const tagClass = getRoleTagClass(effectiveRole, highlight);
+          span.className = `run-tag ${tagClass}`;
+          if (highlight) span.dataset.highlight = highlight;
+          if (fill) span.dataset.fill = fill;
+          if (fontPath) span.dataset.fontPath = fontPath;
+          if (fontFamily) span.dataset.fontFamily = fontFamily;
+          if (fontSize != null) span.dataset.fontSize = String(fontSize);
+          span.title = getRoleTagTitle(effectiveRole, highlight, fill);
 
-        // Apply dynamic color style if custom highlight or role badge
-        const hlInfo = getHighlightInfo(highlight);
-        const isDark = isDarkActive();
-        if (hlInfo) {
-          span.style.backgroundColor = isDark ? hlInfo.darkBg : hlInfo.bg;
-          span.style.color = isDark ? hlInfo.darkColor : hlInfo.color;
-        } else if (targetRole) {
-          const badge = getRoleBadgeInfo(targetRole, isDark);
-          span.style.backgroundColor = badge.bg;
-          span.style.color = badge.color;
-        } else if (fill) {
-          span.style.color = fill;
+          // Apply dynamic color style if custom highlight or role badge
+          const hlInfo = getHighlightInfo(highlight);
+          const isDark = isDarkActive();
+          if (hlInfo) {
+            span.style.backgroundColor = isDark ? hlInfo.darkBg : hlInfo.bg;
+            span.style.color = isDark ? hlInfo.darkColor : hlInfo.color;
+          } else if (targetRole) {
+            const badge = getRoleBadgeInfo(targetRole, isDark);
+            span.style.backgroundColor = badge.bg;
+            span.style.color = badge.color;
+          } else if (fill) {
+            span.style.color = fill;
+          }
         }
 
         span.textContent = run.text;

@@ -1431,7 +1431,7 @@ export async function detectGridFromBackground(): Promise<void> {
       store.grid = null;
       store.gridPath = "";
       store.gridEnabled = false;
-      store.gridStatus = "没识别到方格（只有横线的信纸不支持一字一格）";
+      store.gridStatus = "没识别到规则方格（横线信纸或格线不等距的稿纸暂不支持自动对齐）";
       return;
     }
     store.grid = { ...det.grid };
