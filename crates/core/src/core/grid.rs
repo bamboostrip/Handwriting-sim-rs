@@ -264,7 +264,8 @@ fn grid_from_centers(centers: &[f32]) -> Option<(f32, f32, u32, usize, f32)> {
     if fitted_pitch <= 1.0 || max_res > (fitted_pitch * 0.08).max(1.5) {
         return None;
     }
-    Some((x0, fitted_pitch, intervals, run.len(), max_res))
+    // 紧贴画布边缘的格子（x=0）拟合截距可能是 -0.x，夹回 0，避免返回负坐标让参数校验失败。
+    Some((x0.max(0.0), fitted_pitch, intervals, run.len(), max_res))
 }
 
 /// 线段中心：给定相邻两条横线之间的带，判断它是不是"格子行"（竖线贯穿该带）。
@@ -362,6 +363,7 @@ pub fn detect_grid(img: &RgbImage) -> Option<GridDetection> {
         }
         let pts: Vec<(f32, f32)> = run.iter().map(|&(c, idx)| (idx as f32, c)).collect();
         let (y0_fit, step, max_res) = fit_line(&pts)?;
+        let y0_fit = y0_fit.max(0.0);
         if step <= 1.0 || max_res > (step * 0.08).max(1.5) {
             return None;
         }
@@ -403,6 +405,7 @@ pub fn detect_grid(img: &RgbImage) -> Option<GridDetection> {
         }
         let pts: Vec<(f32, f32)> = run.iter().map(|&(c, idx)| (idx as f32, c)).collect();
         let (y0_fit, step, max_res) = fit_line(&pts)?;
+        let y0_fit = y0_fit.max(0.0);
         if step <= 1.0 || max_res > (step * 0.08).max(1.5) {
             return None;
         }
@@ -438,8 +441,8 @@ pub fn detect_grid(img: &RgbImage) -> Option<GridDetection> {
 
     Some(GridDetection {
         grid: GridLayout {
-            x0: x0_s * scale_x,
-            y0: y0_s * scale_y,
+            x0: (x0_s * scale_x).max(0.0),
+            y0: (y0_s * scale_y).max(0.0),
             cell_w,
             row_step,
             cell_h,
@@ -1046,6 +1049,40 @@ mod tests {
             detect_grid(&img).is_none(),
             "横向不等距的网格应判定识别失败（由用户手填/更换纸张）"
         );
+    }
+
+    /// 紧贴画布左上角（x0=y0=0）的数字稿纸：最小二乘截距可能是负的小数，
+    /// 必须夹回 0，否则 one-click 识别成功后每次渲染都会因负坐标校验失败。
+    #[test]
+    fn edge_to_edge_grid_never_returns_negative_origin() {
+        let (w, h) = (2480u32, 3508u32);
+        let (cell, step, cols, rows) = (100u32, 140u32, 24u32, 25u32);
+        let mut img = RgbImage::from_pixel(w, h, image::Rgb([252, 252, 248]));
+        let line = image::Rgb([60, 60, 60]);
+        for r in 0..rows {
+            let top = r * step;
+            for c in 0..=cols {
+                let x = c * cell;
+                for y in top..=top + cell {
+                    img.put_pixel(x, y, line);
+                }
+            }
+            for y in [top, top + cell] {
+                for x in 0..=cols * cell {
+                    img.put_pixel(x, y, line);
+                }
+            }
+        }
+        let det = detect_grid(&img).expect("满版方格纸应识别成功");
+        assert!(
+            det.grid.x0 >= 0.0 && det.grid.y0 >= 0.0,
+            "拟合截距必须夹回非负：x0={} y0={}",
+            det.grid.x0,
+            det.grid.y0
+        );
+        assert!(det.grid.is_valid(), "识别结果必须能通过引擎校验：{:?}", det.grid);
+        assert_eq!(det.grid.cols, cols, "列数");
+        assert_eq!(det.grid.rows, rows, "行数");
     }
 
     /// 自动行数必须把最后一行格高算进去（旧公式少算一行）；显式 rows 超出画布时也要裁掉。
