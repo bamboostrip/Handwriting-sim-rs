@@ -7,6 +7,7 @@ pub mod docx_io;
 pub(crate) mod docx_tables;
 pub mod engine;
 pub mod font;
+pub mod grid;
 pub mod layout;
 pub mod math_render;
 pub mod math_scan;

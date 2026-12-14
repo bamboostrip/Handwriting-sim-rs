@@ -86,8 +86,12 @@ cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-ou
 | `import_docx` | `import-docx --input FILE.docx [--out-params p.json]` | `inputPath`, `fontSize?` | 段落 + Word 公式报告 |
 | `import_document` | `import-document --input FILE --out DIR` | `inputPath`, `outDir`, `extractRegions?` | 页面、区域、OMML 计数 |
 | `list_fonts` | `list-fonts` | — | 系统字体列表 |
+| `detect_grid` | `detect-grid --background FILE` | `backgroundPath` | 稿纸格子（格宽 / 行步进 / 原点 / 格数）；无方格返回 `null` |
 
 CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路径；`--params -` 从标准输入读参数。
+
+`detect_grid` 的结果可以直接写进 `params.grid`（`{ x0, y0, cellW, rowStep, cellH, cols, rows, center }`），
+开启后正文按「一字一格」排版（纯文本路径；段落模式忽略）。
 
 ## 5. 参数格式
 

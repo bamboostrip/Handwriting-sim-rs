@@ -18,6 +18,16 @@
     "perturb_theta_sigma": 0.05,
     "end_chars": "，。",
     "start_chars": "",
-    "color": "#000000"
+    "color": "#000000",
+    "grid": {
+      "x0": 336.0,
+      "y0": 103.1,
+      "cellW": 178.5,
+      "rowStep": 294.0,
+      "cellH": 175.6,
+      "cols": 20,
+      "rows": 20,
+      "center": true
+    }
   }
 }

@@ -10,6 +10,7 @@ import type {
   DocumentImportResult,
   DownloadProgressPayload,
   FormulaPreviewArgs,
+  GridDetection,
   PresetItem,
   PngPage,
   RegionMeasure,
@@ -70,6 +71,9 @@ export const api = {
     listen<string>("system-theme-changed", (e) => cb(e.payload)),
   /** 获取系统已安装字体列表 */
   listSystemFonts: () => invoke<SystemFontItem[]>("list_system_fonts"),
+  /** 识别背景稿纸的格子；null = 背景里没有方格 */
+  detectGrid: (backgroundPath: string) =>
+    invoke<GridDetection | null>("detect_grid", { backgroundPath }),
 };
 
 

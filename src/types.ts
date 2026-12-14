@@ -176,8 +176,38 @@ export interface UiParams {
   startChars: string;
   boundsVisible: boolean;
   boundsColor: string;
+  /** 稿纸格子对齐；null/缺省 = 按字距行距自由排版 */
+  grid?: GridLayout | null;
   /** 是否把 `$…$` / `$$…$$` 识别为公式（缺省 = 开启） */
   mathEnabled?: boolean;
+}
+
+/** 稿纸格子布局（背景原始像素坐标）：第 (行, 列) 格左上角为 (x0 + 列*cellW, y0 + 行*rowStep) */
+export interface GridLayout {
+  x0: number;
+  y0: number;
+  /** 格宽 = 横向步进 */
+  cellW: number;
+  /** 行步进（含行间空隙） */
+  rowStep: number;
+  /** 格子高（纵向居中用；0 = 同 rowStep） */
+  cellH: number;
+  /** 每行格数 */
+  cols: number;
+  /** 每页行数 */
+  rows: number;
+  /** 字是否在格内居中 */
+  center: boolean;
+}
+
+/** 背景格子识别结果（detect_grid 命令） */
+export interface GridDetection {
+  grid: GridLayout;
+  verticalLines: number;
+  horizontalLines: number;
+  /** 置信度 0~1 */
+  confidence: number;
+  imageSize: [number, number];
 }
 
 /** 一处无法识别的公式（render_preview 的 warnings） */
@@ -253,4 +283,3 @@ export interface SystemFontItem {
   family: string;
   path: string;
 }
-

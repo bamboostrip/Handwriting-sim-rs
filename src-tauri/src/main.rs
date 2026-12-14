@@ -499,6 +499,15 @@ fn list_system_fonts() -> Vec<system_fonts::SystemFontItem> {
     system_fonts::list_system_fonts()
 }
 
+/// 识别背景稿纸的格子（「按背景识别格子」按钮）。`None` = 没识别到方格。
+/// async（线程池执行）：25MP 级稿纸解码 + 扫描需数百毫秒，不能卡 WebView 主线程。
+#[tauri::command(async)]
+fn detect_grid(
+    background_path: String,
+) -> Result<Option<handwrite_sim::core::grid::GridDetection>, String> {
+    engine::detect_grid_from_background(&background_path).map_err(|e| e.to_string())
+}
+
 pub fn run() {
     init_webview2_fixed_runtime();
     tauri::Builder::default()
@@ -525,7 +534,8 @@ pub fn run() {
             apply_portable_update,
             open_url,
             get_system_theme,
-            list_system_fonts
+            list_system_fonts,
+            detect_grid
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::ThemeChanged(theme) = event {

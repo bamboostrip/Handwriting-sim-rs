@@ -38,3 +38,6 @@ Thumbs.db
 # pdfium 动态库（PDF 底图栅格化运行时依赖，体积大不入库；
 # 本地从 Python 项目 .venv 的 pypdfium2_raw\pdfium.dll 复制，打包脚本负责分发）
 /pdfium.dll
+
+# 本地打包产物（scripts/package-win.ps1 默认输出到仓库根目录）
+/handwrite-sim-windows-x86_64.zip

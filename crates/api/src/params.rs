@@ -425,6 +425,9 @@ pub struct UiParams {
     /// 边界提示叠加（仅预览，不进导出/PDF）
     pub bounds_visible: bool,
     pub bounds_color: String,
+    /// 稿纸格子对齐参数；None = 按字距/行距自由排版
+    #[serde(default)]
+    pub grid: Option<handwrite_sim::core::grid::GridLayout>,
     /// 是否把 `$…$` / `$$…$$` 识别为公式（缺省视为开启，旧工程文件不带该字段）
     pub math_enabled: bool,
 }
@@ -462,6 +465,7 @@ impl Default for UiParams {
             start_chars: d.start_chars,
             bounds_visible: false,
             bounds_color: "#4ca6a6".into(),
+            grid: None,
             math_enabled: d.math_enabled,
         }
     }
@@ -749,6 +753,7 @@ impl UiParams {
             miswrite_strikeout_style: strikeout_style_of(self.miswrite_strikeout_style_index),
             end_chars: self.end_chars.clone(),
             start_chars: self.start_chars.clone(),
+            grid: self.grid,
             math_enabled: self.math_enabled,
         })
     }
@@ -794,6 +799,7 @@ impl UiParams {
             start_chars: p.start_chars.clone(),
             bounds_visible: false,
             bounds_color: "#4ca6a6".into(),
+            grid: p.grid,
             math_enabled: p.math_enabled,
         }
     }
@@ -986,6 +992,31 @@ mod tests {
             ..UiParams::default()
         };
         assert!(ui_run_bad_color.to_handwriting_params().is_err());
+    }
+
+    #[test]
+    fn test_ui_params_grid_roundtrip() {
+        let grid = handwrite_sim::core::grid::GridLayout {
+            x0: 332.2,
+            y0: 99.3,
+            cell_w: 178.3,
+            row_step: 294.0,
+            cell_h: 179.5,
+            cols: 20,
+            rows: 20,
+            center: true,
+        };
+        let ui = UiParams {
+            font_path: "a.ttf".into(),
+            background_path: "b.png".into(),
+            text: "你好".into(),
+            grid: Some(grid),
+            ..UiParams::default()
+        };
+        let hp = ui.to_handwriting_params().expect("网格参数不应导致转换失败");
+        assert_eq!(hp.grid, Some(grid));
+        let back = UiParams::from_handwriting_params(&hp);
+        assert_eq!(back.grid, Some(grid), "预设载入侧同样要带回格子参数");
     }
 
     #[test]
@@ -1191,4 +1222,3 @@ mod tests {
         assert_eq!(serde_json::to_value(&follow).unwrap()["fill"], serde_json::Value::Null);
     }
 }
-

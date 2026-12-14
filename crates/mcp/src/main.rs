@@ -284,6 +284,21 @@ fn tool_definitions() -> Vec<Value> {
             "description": "列出系统字体（与桌面端字体选择器同源）。",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
+        json!({
+            "name": "detect_grid",
+            "description": "识别背景稿纸的格子（格宽 / 行步进 / 原点 / 格数），结果可直接填进 params.grid 做一字一格排版；没有方格时返回 null。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "backgroundPath": {
+                        "type": "string",
+                        "description": "稿纸背景图片路径（png/jpg/webp/bmp），需在允许读取的目录内"
+                    }
+                },
+                "required": ["backgroundPath"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -333,6 +348,10 @@ fn call_tool(policy: &FilePolicy, name: &str, args: &Value, default_seed: u64) -
     match name {
         "capabilities" => Ok(agent::capabilities()),
         "list_fonts" => json_value(agent::list_fonts()),
+        "detect_grid" => {
+            let background = arg_str(args, "backgroundPath")?;
+            json_value(agent::detect_grid(policy, &background)?)
+        }
         "validate_params" => {
             let p = arg_params(args)?;
             agent::validate_params(&p)?;

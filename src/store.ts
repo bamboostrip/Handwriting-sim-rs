@@ -10,6 +10,7 @@ import { useDebounceFn } from "@vueuse/core";
 import { api, assetUrl, dialogs } from "./api";
 import type {
   DocxMathReport,
+  GridLayout,
   MathDiagnostic,
   SystemFontItem,
   UiHandwritingRole,
@@ -473,6 +474,16 @@ export const store = reactive({
   mathEnabled: true,
   endChars: "，。",
   startChars: "",
+
+  // ---- 格子对齐（作文纸 / 方格纸：一字一格）----
+  /** 是否启用格子对齐（纯文本模式生效） */
+  gridEnabled: false,
+  /** 当前纸张的格子布局（背景原始像素）；null = 尚未识别 */
+  grid: null as GridLayout | null,
+  /** `grid` 是从哪张纸上识别出来的：换纸后必须重新识别，避免按旧格距排版 */
+  gridPath: "",
+  /** 识别结果 / 失败原因的提示文案 */
+  gridStatus: "",
 
   // ---- 笔迹角色 ----
   roles: defaultRoles(),
@@ -1026,8 +1037,8 @@ function validDocPages(): string[] {
 const num = (v: number | null | undefined, fallback: number) =>
   typeof v === "number" && Number.isFinite(v) ? v : fallback;
 
-/** 收集表单为引擎参数（对齐原 collect_params 的段落/纯文本分支语义）。 */
-export function buildParams(): UiParams {
+/** 收集段落输入（与引擎段落/纯文本分支判定共用同一份过滤与格式判定）。 */
+function collectParagraphInputs() {
   const paras = store.paragraphs
     .filter((r) => cleanText(r.text).trim() !== "" || (r.runs && r.runs.some((run) => cleanText(run.text).trim() !== "")))
     .map((r) => ({
@@ -1042,7 +1053,21 @@ export function buildParams(): UiParams {
   const hasFormat = store.paragraphs.some(
     (r) => r.align !== 0 || r.indentEm !== 0 || (r.runs && r.runs.length > 0),
   );
+  return { paras, hasFormat };
+}
 
+/**
+ * 当前正文是否会走段落排版路径（多段，或任一段带对齐/缩进/富文本 run）。
+ * 格子对齐只作用于纯文本路径，GUI 用它决定是否提示「一字一格不生效」。
+ */
+export function paragraphLayoutActive(): boolean {
+  const { paras, hasFormat } = collectParagraphInputs();
+  return paras.length > 1 || hasFormat;
+}
+
+/** 收集表单为引擎参数（对齐原 collect_params 的段落/纯文本分支语义）。 */
+export function buildParams(): UiParams {
+  const { paras, hasFormat } = collectParagraphInputs();
   let text = "";
   let outParas = paras;
   if (!(paras.length > 1 || hasFormat)) {
@@ -1085,6 +1110,13 @@ export function buildParams(): UiParams {
     startChars: store.startChars,
     boundsVisible: store.boundsVisible,
     boundsColor: store.boundsColor,
+    // 格子对齐：只在启用、已识别、且识别自当前这张纸时下发（换纸后旧格距作废）
+    grid:
+      store.gridEnabled &&
+      store.grid &&
+      store.gridPath === store.backgroundPath.trim()
+        ? { ...store.grid }
+        : null,
     mathEnabled: store.mathEnabled,
   };
 }
@@ -1196,12 +1228,23 @@ function syncDocState(): void {
   }
 }
 
-// 背景路径变化：刷新自然尺寸（供框选坐标换算）+ 文档底图同步
+/** 换纸后旧格子坐标作废：继续按旧格距排版会把字排到页面外，提示重新识别。 */
+function syncGridState(): void {
+  if (store.grid && store.gridPath !== store.backgroundPath.trim()) {
+    store.grid = null;
+    store.gridPath = "";
+    store.gridEnabled = false;
+    store.gridStatus = "已换纸：请按新背景重新识别格子";
+  }
+}
+
+// 背景路径变化：刷新自然尺寸（供框选坐标换算）+ 文档底图同步 + 格子作废
 watch(
   () => store.backgroundPath,
   (p) => {
     loadBgDimensions(p);
     syncDocState();
+    syncGridState();
   },
 );
 
@@ -1352,6 +1395,61 @@ export async function chooseBackground(): Promise<void> {
   }
   const p = await dialogs.pickImage();
   if (typeof p === "string") store.backgroundPath = p;
+}
+
+/**
+ * 从当前纸张识别稿纸格子（作文纸 / 方格纸），识别成功即开启「一字一格」。
+ *
+ * 背景里的格子是印刷好的固定步进，而自由排版的前进量是
+ * `字水平间距 + 字形宽度`：两者只要差几像素，几十个字后就整格错位。
+ * 识别出格宽 / 行步进 / 起点后交给格子模式，字就能稳定落在格心。
+ */
+let gridDetectSeq = 0;
+
+export async function detectGridFromBackground(): Promise<void> {
+  const bg = store.backgroundPath.trim();
+  if (!bg) {
+    store.gridStatus = "先选一张稿纸背景，再识别格子";
+    return;
+  }
+  const seq = ++gridDetectSeq;
+  store.gridStatus = "识别中…";
+  try {
+    const det = await api.detectGrid(bg);
+    // 识别期间背景被换掉（或又点了一次识别）：过期结果必须丢弃，
+    // 否则会把旧纸张的格距挂到新纸张上，UI 显示已开启、实际渲染被 buildParams 拒用。
+    if (seq !== gridDetectSeq) return;
+    if (store.backgroundPath.trim() !== bg) {
+      store.gridStatus = "背景已更换，请重新识别格子";
+      return;
+    }
+    if (!det) {
+      // 同一路径换成了别的纸（或本来就是横线纸）：旧格子必须作废
+      store.grid = null;
+      store.gridPath = "";
+      store.gridEnabled = false;
+      store.gridStatus = "没识别到方格（只有横线的信纸不支持一字一格）";
+      return;
+    }
+    store.grid = { ...det.grid };
+    store.gridPath = bg;
+    store.gridEnabled = true;
+    // 字号超过格子就会被格子切掉上下沿：按最小格边留 8% 余量收一下
+    const cell = Math.min(det.grid.cellW, det.grid.cellH > 1 ? det.grid.cellH : det.grid.cellW);
+    const fit = Math.round(cell * 0.92);
+    if (store.fontSize > fit) store.fontSize = fit;
+    store.gridStatus =
+      `格宽 ${Math.round(det.grid.cellW)} · 行距 ${Math.round(det.grid.rowStep)} · ` +
+      `${det.grid.cols} 格/行 · ${det.grid.rows} 行/页` +
+      (det.confidence < 0.5 ? "（识别置信度偏低，请放大预览核对）" : "");
+  } catch (e) {
+    if (seq !== gridDetectSeq) return;
+    if (store.backgroundPath.trim() !== bg) {
+      store.gridStatus = "背景已更换，请重新识别格子";
+      return;
+    }
+    store.gridStatus = `识别失败：${String(e)}`;
+  }
 }
 
 /**
@@ -1759,6 +1857,10 @@ export function applyPreset(
   store.boundsVisible = p.boundsVisible ?? false;
   store.boundsColor = normalizeHex(p.boundsColor || "#4ca6a6");
   store.mathEnabled = p.mathEnabled ?? true;
+  store.grid = p.grid ? { ...p.grid } : null;
+  store.gridPath = p.grid ? p.backgroundPath.trim() : "";
+  store.gridEnabled = !!p.grid;
+  store.gridStatus = "";
   store.endChars = p.endChars ?? "，。";
   store.startChars = p.startChars ?? "";
   if (p.roles && p.roles.length > 0) {
@@ -1836,6 +1938,8 @@ const presetParamSnapshot = (): string =>
     boundsColor: store.boundsColor,
     endChars: store.endChars,
     startChars: store.startChars,
+    gridEnabled: store.gridEnabled,
+    grid: store.grid,
     roles: store.roles,
   });
 
@@ -1919,7 +2023,8 @@ async function sanitizePresetAssets(p: UiParams): Promise<{ params: UiParams; wa
     }
   }
 
-  let backgroundPath = (p.backgroundPath || "").trim();
+  const requestedBackground = (p.backgroundPath || "").trim();
+  let backgroundPath = requestedBackground;
   const inDocumentMode = (store.docPages?.length ?? 0) > 0;
   if (backgroundPath && !(await api.pathExists(backgroundPath))) {
     warnings.push("纸张图片缺失，已回退到可用纸张");
@@ -1928,7 +2033,16 @@ async function sanitizePresetAssets(p: UiParams): Promise<{ params: UiParams; wa
   }
   if (!backgroundPath) backgroundPath = await ensureUsableBackground(inDocumentMode);
 
-  return { params: { ...p, fontPath, backgroundPath }, warning: warnings.join("；") };
+  // 预设自带的格子坐标是相对它自己的纸张算的：纸张缺失回退到另一张纸后，
+  // 旧格距必须作废，否则字会按旧纸的格子排到新纸上。
+  const backgroundReplaced = backgroundPath !== requestedBackground;
+  if (backgroundReplaced && p.grid) {
+    warnings.push("格子对齐已失效，请按当前纸张重新识别");
+  }
+  return {
+    params: { ...p, fontPath, backgroundPath, grid: backgroundReplaced ? null : p.grid },
+    warning: warnings.join("；"),
+  };
 }
 
 function normalizeHex(s: string): string {
@@ -3307,5 +3421,3 @@ export function roleHasOverrides(r: UiHandwritingRole): boolean {
     r.miswriteStrikeoutStyleIndex != null
   );
 }
-
-

@@ -111,6 +111,10 @@ fn to_preset_map(params: &HandwritingParams) -> Map<String, Value> {
         "roles".into(),
         Value::Array(params.roles.iter().map(role_to_preset_value).collect()),
     );
+    // 稿纸格子对齐（可选）：None 时不写该键，老版本读到的预设行为不变
+    if let Some(grid) = &params.grid {
+        m.insert("grid".into(), serde_json::to_value(grid).unwrap_or(Value::Null));
+    }
     m
 }
 
@@ -178,6 +182,14 @@ fn from_preset_map(data: &Map<String, Value>) -> Result<HandwritingParams, Prese
     if let Some(Value::Array(arr)) = data.get("roles") {
         p.roles = arr.iter().filter_map(role_from_preset_value).collect();
     }
+    // 格子对齐：结构不合法时忽略（宁可回到自由排版，也不要整份预设载入失败）
+    if let Some(v) = data.get("grid") {
+        if let Ok(grid) = serde_json::from_value::<crate::core::grid::GridLayout>(v.clone()) {
+            if grid.is_usable() {
+                p.grid = Some(grid);
+            }
+        }
+    }
     Ok(p)
 }
 
@@ -233,6 +245,53 @@ mod tests {
         assert!(loaded.paragraphs.is_empty());
         assert_eq!(loaded.font_path, p.font_path);
         assert_eq!(loaded.background_path, p.background_path);
+    }
+
+    #[test]
+    fn grid_layout_roundtrips_through_preset_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grid.json");
+        let mut p = sample_params();
+        p.grid = Some(crate::core::grid::GridLayout {
+            x0: 332.2,
+            y0: 99.3,
+            cell_w: 178.3,
+            row_step: 294.0,
+            cell_h: 179.5,
+            cols: 20,
+            rows: 20,
+            center: true,
+        });
+        save(&p, &path).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.grid, p.grid, "格子对齐参数应完整往返");
+
+        // 没有 grid 键的旧预设：载入后保持自由排版
+        let legacy = dir.path().join("legacy.json");
+        std::fs::write(&legacy, r#"{"version":2,"params":{"font_size":40}}"#).unwrap();
+        assert!(load(&legacy).unwrap().grid.is_none());
+    }
+
+    #[test]
+    fn shipped_essay_preset_carries_detected_grid() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../presets/楷书 红作文纸.json");
+        if !path.is_file() {
+            eprintln!("跳过：缺少 presets/楷书 红作文纸.json");
+            return;
+        }
+        let p = load(&path).expect("作文纸预设应可载入");
+        assert!(
+            p.background_path.ends_with("红作文格子.webp"),
+            "预设纸张应保持原来的红作文格子，不应换成另一张扫描件：{}",
+            p.background_path
+        );
+        let g = p.grid.expect("作文纸预设应带格子参数");
+        assert!((g.cell_w - 178.5).abs() < 1.0, "格宽 {}", g.cell_w);
+        assert!((g.row_step - 294.0).abs() < 1.0, "行步进 {}", g.row_step);
+        assert!((g.x0 - 336.0).abs() < 2.0, "格子左边界 {}", g.x0);
+        assert!((g.y0 - 103.1).abs() < 2.0, "格子上边界 {}", g.y0);
+        assert_eq!((g.cols, g.rows), (20, 20));
     }
 
     #[test]

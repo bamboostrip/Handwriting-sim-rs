@@ -482,6 +482,8 @@ pub enum ParamsError {
     NoLineSpacing,
     #[error("错字率必须在 0~1 之间：{value}")]
     MiswriteRate { value: f32 },
+    #[error("格子参数无效：格宽 / 行步进必须大于 1px，坐标不能为负（当前 cell_w={cell_w}，row_step={row_step}）")]
+    InvalidGrid { cell_w: f32, row_step: f32 },
 }
 
 /// 解析 `#RRGGBB` 颜色字符串（兼容不带 # 前缀的写法）。
@@ -557,6 +559,12 @@ pub struct HandwritingParams {
     // ---- 排版细节 ----
     pub end_chars: String,
     pub start_chars: String,
+
+    // ---- 格子对齐（可选；见 grid 模块）----
+    /// 稿纸格子排版参数；`Some` 时纯文本正文按"一字一格"排版，
+    /// 忽略 `word_spacing` / `line_spacing` / 页边距（段落模式下不生效）。
+    #[serde(default)]
+    pub grid: Option<crate::core::grid::GridLayout>,
 
     // ---- 公式（LaTeX） ----
     /// 是否把 `$…$` / `$$…$$` 识别为公式。
@@ -637,6 +645,7 @@ impl Default for HandwritingParams {
             miswrite_strikeout_style: StrikeoutStyle::Line,
             end_chars: "，。".to_string(),
             start_chars: String::new(),
+            grid: None,
             math_enabled: true,
         }
     }
@@ -707,6 +716,30 @@ impl HandwritingParams {
         }
         if !(0.0..=1.0).contains(&self.miswrite_rate) {
             return Err(ParamsError::MiswriteRate { value: self.miswrite_rate });
+        }
+        if let Some(grid) = &self.grid {
+            let finite = [
+                grid.x0,
+                grid.y0,
+                grid.cell_w,
+                grid.row_step,
+                grid.cell_h,
+            ]
+            .iter()
+            .all(|v| v.is_finite());
+            if !finite
+                || grid.x0 < 0.0
+                || grid.y0 < 0.0
+                || grid.cell_h < 0.0
+                || !grid.is_usable()
+                || grid.cols > 500
+                || grid.rows > 500
+            {
+                return Err(ParamsError::InvalidGrid {
+                    cell_w: grid.cell_w,
+                    row_step: grid.row_step,
+                });
+            }
         }
         for (i, role) in self.roles.iter().enumerate() {
             let index = i + 1;

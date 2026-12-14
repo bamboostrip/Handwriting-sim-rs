@@ -34,6 +34,7 @@ import {
   cleanText,
   currentBackgroundLabel,
   currentFontLabel,
+  detectGridFromBackground,
   exportFiles,
   exportPdf,
   fileName,
@@ -42,6 +43,7 @@ import {
   loadPanelCollapseState,
   loadPresetFromDialog,
   openTextEditor,
+  paragraphLayoutActive,
   savePanelCollapseState,
   savePresetToDialog,
   selectPreset,
@@ -97,6 +99,15 @@ const expandedNames = computed<Array<string | number>>({
 const mode = computed(() => workflowMode());
 const showRegions = computed(() => store.regions.length > 0 || mode.value === "document");
 const autoFont = computed(() => !!store.fontPath && store.fontPath === store.autoFontPath);
+
+/** 格子摘要：格宽 / 行距（取整，仅用于面板展示） */
+const gridSummary = computed(() => {
+  const g = store.grid;
+  if (!g) return "";
+  return `格宽 ${Math.round(g.cellW)}px · 行距 ${Math.round(g.rowStep)}px · ${g.cols} 格/行`;
+});
+/** 正文是否走段落排版（与 buildParams 判定一致；单段带格式同样会忽略格子） */
+const paraLayout = computed(() => paragraphLayoutActive());
 
 const textParaCount = computed(
   () =>
@@ -363,6 +374,41 @@ function dismissImportNotice(): void {
               <NInputNumber v-model:value="store.fontSize" size="small" :min="8" :max="200" :show-button="false" />
               <span></span>
               <NInputNumber v-model:value="store.fontSizeSigma" size="small" :min="0" :max="20" :show-button="false" />
+            </div>
+          </div>
+
+          <div v-if="mode !== 'document'" class="group-card">
+            <span class="group-legend">格子对齐（作文纸 / 方格纸）</span>
+            <div class="field-row">
+              <NCheckbox v-model:checked="store.gridEnabled" :disabled="!store.grid">
+                一字一格
+              </NCheckbox>
+              <NButton size="tiny" secondary type="primary" @click="detectGridFromBackground()">
+                按背景识别格子
+              </NButton>
+            </div>
+            <div v-if="store.grid" class="hint-line" style="margin-top: 0; margin-bottom: 0">
+              {{ gridSummary }}
+            </div>
+            <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
+              开启后每个字固定落在自己的格子里，字水平/竖直间距与边距不再参与排版。
+            </div>
+            <div
+              v-if="store.gridEnabled && paraLayout"
+              class="hint-line"
+              style="margin-top: 0; margin-bottom: 0"
+            >
+              当前正文会按段落排版（多段，或带对齐/缩进/富文本样式），一字一格只作用于纯文本正文，此时不会生效。
+            </div>
+            <div
+              v-if="store.gridEnabled && store.mathEnabled"
+              class="hint-line"
+              style="margin-top: 0; margin-bottom: 0"
+            >
+              格子模式下 <code>$…$</code> 不做公式识别，按普通字符占格。
+            </div>
+            <div v-if="store.gridStatus" class="hint-line" style="margin-top: 0; margin-bottom: 0">
+              {{ store.gridStatus }}
             </div>
           </div>
 

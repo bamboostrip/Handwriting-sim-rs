@@ -254,7 +254,7 @@ pub(crate) fn draw_bezier_line(
 /// `y_top` 为该字符的行顶坐标（同 layout_page/placed 的 y 语义），`angle` 为删除线倾角（rad）；
 /// `draw_small` 为 true 时在正上方略偏右补画小一号重写（Above 模式）。
 #[allow(clippy::too_many_arguments)]
-fn draw_miswrite(
+pub(crate) fn draw_miswrite(
     mask: &mut [bool],
     width: usize,
     height: usize,
@@ -2212,4 +2212,3 @@ mod tests {
         assert!(lines.iter().any(|l| l.mask.is_some()));
     }
 }
-

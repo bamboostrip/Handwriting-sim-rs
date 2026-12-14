@@ -25,6 +25,7 @@ const USAGE: &str = "\
   import-docx                      导入 Word 正文（文字路径）
   import-document                  导入 PDF/Word 文档底图到 --out 目录
   list-fonts                       列出系统字体
+  detect-grid                      识别背景稿纸的格子（--background）
 
 选项：
   --params <文件|->                参数 JSON（UiParams，camelCase）；- 表示标准输入
@@ -32,7 +33,7 @@ const USAGE: &str = "\
   --input <路径>                   导入命令的输入文件
   --seed <整数>                    渲染随机种子（默认 0）
   --font <路径>                    覆盖参数里的 fontPath
-  --background <路径>              覆盖参数里的 backgroundPath
+  --background <路径>              覆盖参数里的 backgroundPath；detect-grid 用它指定背景
   --out-params <文件>              import-docx 时额外写出一份可直接使用的 UiParams
   --font-size <数值>               import-docx 的渲染字号（默认 36）
   --extract-regions                import-document 时识别高亮填空区域（默认）
@@ -219,6 +220,11 @@ pub fn run(args: &[String]) -> Result<serde_json::Value, String> {
                 o.extract_regions,
             )?)
             .map_err(|e| e.to_string())
+        }
+        "detect-grid" => {
+            let background = required(o.background.as_ref(), "--background")?;
+            serde_json::to_value(agent::detect_grid(&policy, background)?)
+                .map_err(|e| e.to_string())
         }
         other => Err(format!("未知命令：{other}（-h 查看帮助）")),
     }

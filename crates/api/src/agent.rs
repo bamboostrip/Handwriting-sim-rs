@@ -279,6 +279,7 @@ pub fn capabilities() -> serde_json::Value {
             "import_docx",
             "import_document",
             "list_fonts",
+            "detect_grid",
         ],
         "notes": [
             "所有文件读写都受 --allow-read / --allow-write 根目录限制",
@@ -331,6 +332,17 @@ fn check_params_files(policy: &FilePolicy, p: &UiParams) -> Result<(), String> {
 /// 解析并校验参数 JSON（camelCase，与桌面端同构）。
 pub fn validate_params(params: &UiParams) -> Result<models::HandwritingParams, String> {
     checked_params(params)
+}
+
+/// 识别背景稿纸的格子（GUI / CLI 的「一键对齐格子」）：
+/// 返回格宽、行步进、格子原点与格数，可直接填进 `UiParams.grid`。
+/// 背景里没有方格时返回 `None`（不是错误）。
+pub fn detect_grid(
+    policy: &FilePolicy,
+    background_path: &str,
+) -> Result<Option<handwrite_sim::core::grid::GridDetection>, String> {
+    let path = policy.read_path(background_path)?;
+    engine::detect_grid_from_background(&path.to_string_lossy()).map_err(|e| e.to_string())
 }
 
 /// 渲染预览页到 `out_dir`，返回每页 PNG 路径与尺寸。

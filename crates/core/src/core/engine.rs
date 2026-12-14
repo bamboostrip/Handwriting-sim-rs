@@ -13,6 +13,7 @@ use image::{RgbImage, RgbaImage};
 use rand::{rngs::StdRng, SeedableRng};
 
 use crate::core::font::FontFace;
+use crate::core::grid;
 use crate::core::layout;
 use crate::core::math_render::MathFonts;
 use crate::core::math_scan;
@@ -96,6 +97,15 @@ fn scaled_params_for(params: &HandwritingParams, src_w: u32) -> HandwritingParam
         *f *= scale;
     }
     scaled.font_size = scaled.font_size.max(1.0);
+    // 格子对齐坐标同样是空间参数：预览降采样后必须跟着缩，
+    // 否则大背景预览里格子位置按导出像素落点、与缩略底图错位。
+    if let Some(g) = scaled.grid.as_mut() {
+        g.x0 *= scale;
+        g.y0 *= scale;
+        g.cell_w *= scale;
+        g.row_step *= scale;
+        g.cell_h *= scale;
+    }
     // 角色逐项覆盖的空间参数（字号/字距/行距与 σ）必须随预览降采样等比缩放，
     // 否则超大背景预览中角色文字按导出尺寸渲染进降采样坐标空间
     // （预览字挤/溢出框选、与导出换行不一致）；旋转 σ 为弧度、
@@ -791,7 +801,8 @@ impl DefaultEngine {
 
         // 含公式的纯文本 → 转段落路径（§5.6 第 8、10 点）：
         // 公式是行内盒子，纯文本路径的 LayoutResult 承载不了行高补偿。
-        if math.is_some() && math_scan::contains_math(&params.text) {
+        // 格子模式下不转：一字一格是硬约束，公式会破坏格距，`$` 按普通字符排。
+        if params.grid.is_none() && math.is_some() && math_scan::contains_math(&params.text) {
             let paragraphs: Vec<Paragraph> = params
                 .text
                 .split('\n')
@@ -829,8 +840,28 @@ impl DefaultEngine {
             params.perturb_theta_sigma,
         );
         loop {
-            let result =
-                layout::layout_text(params, font, rng, &params.text, start, width, height, false);
+            let result = match params.grid.as_ref() {
+                Some(grid_layout) => grid::layout_grid_text(
+                    params,
+                    font,
+                    rng,
+                    &params.text,
+                    start,
+                    width,
+                    height,
+                    grid_layout,
+                ),
+                None => layout::layout_text(
+                    params,
+                    font,
+                    rng,
+                    &params.text,
+                    start,
+                    width,
+                    height,
+                    false,
+                ),
+            };
             let no_progress = result.consumed <= start;
             start = result.consumed;
             pages.push(layout::StyledPage {
@@ -1287,6 +1318,17 @@ pub fn export(params: &HandwritingParams, out_dir: &Path, seed: u64) -> Result<V
     DefaultEngine::new(seed).save_all(params, out_dir)
 }
 
+/// 读取背景图并识别稿纸格子（GUI / CLI 的「一键对齐格子」）。
+///
+/// 返回 `Ok(None)` 表示背景里没有成规模的方格（纯白纸、只有横线的信纸、
+/// 花纹背景），此时应让用户手填格子参数而不是报错。
+pub fn detect_grid_from_background(
+    path: &str,
+) -> Result<Option<grid::GridDetection>, EngineError> {
+    let img = DefaultEngine::load_background(path)?;
+    Ok(grid::detect_grid(&img))
+}
+
 /// 便捷入口：预览全部页（与 `render_preview` 同降采样路径，供 GUI 翻页显示）。
 pub fn render_all_pages_preview(
     params: &HandwritingParams,
@@ -1714,6 +1756,16 @@ mod tests {
         let mut params = HandwritingParams {
             text: "你好".into(),
             font_size: 140.0,
+            grid: Some(grid::GridLayout {
+                x0: 332.0,
+                y0: 100.0,
+                cell_w: 178.0,
+                row_step: 294.0,
+                cell_h: 179.0,
+                cols: 20,
+                rows: 20,
+                center: true,
+            }),
             ..HandwritingParams::default()
         };
         params.paragraphs = vec![Paragraph {
@@ -1726,6 +1778,13 @@ mod tests {
         // 背景宽 8192（> PREVIEW_MAX_WIDTH 4096）→ scale = 0.5
         let scaled = scaled_params_for(&params, 8192);
         assert_eq!(scaled.font_size, 70.0);
+        let g = scaled.grid.expect("格子参数应保留");
+        assert_eq!(
+            (g.x0, g.y0, g.cell_w, g.row_step, g.cell_h),
+            (166.0, 50.0, 89.0, 147.0, 89.5),
+            "格子原点与格距必须随预览降采样等比缩放"
+        );
+        assert_eq!((g.cols, g.rows), (20, 20), "格数不随缩放变化");
         assert_eq!(
             scaled.paragraphs[0].first_line_indent, 140.0,
             "缩进应随字号等比缩放，保持 2 字宽"
@@ -1733,6 +1792,7 @@ mod tests {
         // 未超阈值（常见 A4@300dpi 2480 宽也全分辨率预览）：不缩放
         let unscaled = scaled_params_for(&params, 2560);
         assert_eq!(unscaled.paragraphs[0].first_line_indent, 280.0);
+        assert_eq!(unscaled.grid.unwrap().cell_w, 178.0);
     }
 
     #[test]
@@ -2703,4 +2763,3 @@ mod tests {
         }
     }
 }
-

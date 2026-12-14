@@ -282,6 +282,21 @@ function restartOnboarding(): void {
               </div>
 
               <div class="feature-section">
+                <div class="section-title">1.5 稿纸格子：为什么"调间距"对不齐，以及怎么一键对齐</div>
+                <div class="guide-text">
+                  <code>字水平间距</code> 不是格宽，而是<strong>加在字形宽度后面的额外空隙</strong>：每个字实际前进
+                  <code>字水平间距 + 字形宽度</code>。稿纸格子是印刷好的固定步进，两者只要差几十像素，
+                  就会<strong>逐字累积</strong>——前几个字看着在格子里，越往后越歪（第 n 个字偏差 ≈ n × 差值）。
+                  行距同理（<code>字竖直间距 + 字号</code> 才是一行的高度）。
+                  <ul class="guide-list">
+                    <li><strong>推荐做法</strong>：右栏「③ 版式 → 格子对齐」里点<strong>「按背景识别格子」</strong>，程序从纸张上数出格宽 / 行步进 / 原点 / 格数，再勾上<strong>「一字一格」</strong>——第 k 个字固定落在第 k 格中心，字距、行距、边距都不再参与排版（字号扰动、写错字、笔画扰动照常生效）。</li>
+                    <li><strong>手动公式</strong>（仅适合全角 advance 一致的字体）：字水平间距 = 格宽 − 字形宽度；字竖直间距 = 行步进 − 字号；左边距 = 格子左边界 + (格宽 − 字形宽度) / 2。</li>
+                    <li><strong>注意</strong>：华阳手写体这类"一个字一个宽度"（35~168px 不等）的字体，任何固定间距都对不齐，只有「一字一格」能解决。</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="feature-section">
                 <div class="section-title">2. 写错字涂改模拟（绝妙真实细节）</div>
                 <div class="guide-text">
                   在<strong>「③ 版式 → 高级：笔画扰动 / 写错字 / 边距」</strong>里找到<strong>「写错字」</strong>卡片（高级默认收起，点开即可）：
