@@ -144,6 +144,10 @@ fn read_params(o: &Options) -> Result<UiParams, String> {
         p.font_path = font.clone();
     }
     if let Some(bg) = &o.background {
+        // 换纸后旧格子坐标作废（与桌面端一致），否则会拿 A 纸的格距排 B 纸。
+        if bg.trim() != p.background_path.trim() {
+            p.grid = None;
+        }
         p.background_path = bg.clone();
     }
     Ok(p)
@@ -287,5 +291,42 @@ mod tests {
         // 缺字体/背景时校验会失败，但错误必须是可读的参数错误，而不是读取失败。
         let err = out.unwrap_err();
         assert!(err.contains("参数错误"), "{err}");
+    }
+
+    #[test]
+    fn background_override_clears_stale_grid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "backgroundPath": "old.png",
+              "grid": { "x0": 1, "y0": 2, "cellW": 30, "rowStep": 40, "cellH": 30, "cols": 5, "rows": 5, "center": true }
+            }"#,
+        )
+        .unwrap();
+        let o = parse(&[
+            "render".to_string(),
+            "--params".to_string(),
+            path.display().to_string(),
+            "--background".to_string(),
+            "new.png".to_string(),
+        ])
+        .unwrap();
+        let p = read_params(&o).unwrap();
+        assert_eq!(p.background_path, "new.png");
+        assert!(p.grid.is_none(), "CLI 换纸后旧格子坐标必须作废");
+
+        // 同一个背景路径只是原样覆盖时保留 grid
+        let o2 = parse(&[
+            "render".to_string(),
+            "--params".to_string(),
+            path.display().to_string(),
+            "--background".to_string(),
+            "old.png".to_string(),
+        ])
+        .unwrap();
+        let p2 = read_params(&o2).unwrap();
+        assert!(p2.grid.is_some());
     }
 }

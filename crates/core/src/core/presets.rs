@@ -185,7 +185,7 @@ fn from_preset_map(data: &Map<String, Value>) -> Result<HandwritingParams, Prese
     // 格子对齐：结构不合法时忽略（宁可回到自由排版，也不要整份预设载入失败）
     if let Some(v) = data.get("grid") {
         if let Ok(grid) = serde_json::from_value::<crate::core::grid::GridLayout>(v.clone()) {
-            if grid.is_usable() {
+            if grid.is_valid() {
                 p.grid = Some(grid);
             }
         }
@@ -287,10 +287,10 @@ mod tests {
             p.background_path
         );
         let g = p.grid.expect("作文纸预设应带格子参数");
-        assert!((g.cell_w - 178.5).abs() < 1.0, "格宽 {}", g.cell_w);
-        assert!((g.row_step - 294.0).abs() < 1.0, "行步进 {}", g.row_step);
-        assert!((g.x0 - 336.0).abs() < 2.0, "格子左边界 {}", g.x0);
-        assert!((g.y0 - 103.1).abs() < 2.0, "格子上边界 {}", g.y0);
+        assert!((g.cell_w - 178.3).abs() < 1.0, "格宽 {}", g.cell_w);
+        assert!((g.row_step - 292.7).abs() < 1.0, "行步进 {}", g.row_step);
+        assert!((g.x0 - 334.5).abs() < 2.0, "格子左边界 {}", g.x0);
+        assert!((g.y0 - 101.7).abs() < 2.0, "格子上边界 {}", g.y0);
         assert_eq!((g.cols, g.rows), (20, 20));
     }
 

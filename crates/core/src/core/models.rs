@@ -718,23 +718,7 @@ impl HandwritingParams {
             return Err(ParamsError::MiswriteRate { value: self.miswrite_rate });
         }
         if let Some(grid) = &self.grid {
-            let finite = [
-                grid.x0,
-                grid.y0,
-                grid.cell_w,
-                grid.row_step,
-                grid.cell_h,
-            ]
-            .iter()
-            .all(|v| v.is_finite());
-            if !finite
-                || grid.x0 < 0.0
-                || grid.y0 < 0.0
-                || grid.cell_h < 0.0
-                || !grid.is_usable()
-                || grid.cols > 500
-                || grid.rows > 500
-            {
+            if !grid.is_valid() {
                 return Err(ParamsError::InvalidGrid {
                     cell_w: grid.cell_w,
                     row_step: grid.row_step,

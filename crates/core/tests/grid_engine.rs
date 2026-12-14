@@ -216,8 +216,8 @@ fn detected_real_essay_paper_centers_every_character_in_its_cell() {
     let det = detect_grid(&img).expect("真实作文纸应能识别出格子");
     let grid = det.grid;
     assert_eq!((grid.cols, grid.rows), (20, 20), "识别格数不符合作文纸");
-    assert!((grid.cell_w - 178.5).abs() < 1.0, "格宽 {}", grid.cell_w);
-    assert!((grid.row_step - 294.0).abs() < 1.0, "行步进 {}", grid.row_step);
+    assert!((grid.cell_w - 178.3).abs() < 1.0, "格宽 {}", grid.cell_w);
+    assert!((grid.row_step - 292.7).abs() < 1.0, "行步进 {}", grid.row_step);
 
     let font = FontFace::load(Path::new(&font_path), 150.0).expect("字体加载失败");
     let params = HandwritingParams {

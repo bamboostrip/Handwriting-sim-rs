@@ -18,8 +18,8 @@ fn background(name: &str) -> Option<PathBuf> {
 fn detects_red_essay_paper_grid() {
     // (文件名, x0, 格宽, 格高, 行步进)：均为对各自扫描件实测的识别值。
     let cases = [
-        ("红作文格子.webp", 336.0, 178.5, 175.6, 294.0),
-        ("红作文 格子.webp", 332.2, 178.3, 179.5, 294.0),
+        ("红作文格子.webp", 334.5, 178.3, 175.6, 292.7),
+        ("红作文 格子.webp", 330.8, 178.3, 179.4, 292.7),
     ];
     let mut checked = 0;
     for (name, exp_x0, exp_w, exp_h, exp_step) in cases {
@@ -55,6 +55,21 @@ fn detects_red_essay_paper_grid() {
         assert!(det.confidence > 0.5, "{name} 置信度应偏高：{}", det.confidence);
     }
     assert!(checked > 0, "仓库应至少带一张作文纸背景");
+}
+
+/// 不等距的手绘/表格线网格（内置 `作文 格子.webp` 横线 70~84px 忽宽忽窄）：
+/// 用统一格距硬排必然逐行漂移、页底还会丢字，应判定识别失败而不是高置信度返回。
+#[test]
+fn irregular_grid_background_is_rejected() {
+    let Some(path) = background("作文 格子.webp") else {
+        eprintln!("跳过：缺少 backgrounds/作文 格子.webp");
+        return;
+    };
+    let img = image::open(&path).expect("背景应能解码").to_rgb8();
+    assert!(
+        detect_grid(&img).is_none(),
+        "横线不等距的稿纸不应返回可用的等距格子"
+    );
 }
 
 #[test]

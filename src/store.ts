@@ -398,7 +398,10 @@ export const newPara = (
 
 /** 清理外来文本特殊字符（对齐后端 clean_text / 原 to_ui_spaces） */
 export const cleanText = (s: string): string =>
-  s.replace(/\u2060/g, "").replace(/[\u00a0\uffa0]/g, " ");
+  s
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u2060/g, "")
+    .replace(/[\u00a0\uffa0]/g, " ");
 
 /** 把 docx 公式导入报告拼成一条用户可读提示（没有公式时返回空串）。 */
 export function describeMathReport(

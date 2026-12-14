@@ -68,6 +68,20 @@ impl GridLayout {
     pub fn is_usable(&self) -> bool {
         self.cell_w > 1.0 && self.row_step.max(self.cell_h) > 1.0
     }
+
+    /// 完整参数校验（与引擎 `validate_with` / 预设载入共用同一标准）：
+    /// 坐标与尺寸有限且非负、格宽/行步进可用、格数在合理范围内。
+    pub fn is_valid(&self) -> bool {
+        [self.x0, self.y0, self.cell_w, self.row_step, self.cell_h]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.x0 >= 0.0
+            && self.y0 >= 0.0
+            && self.cell_h >= 0.0
+            && self.is_usable()
+            && self.cols <= 500
+            && self.rows <= 500
+    }
 }
 
 /// 背景格子识别结果（尺寸均为背景原图像素）。
@@ -169,16 +183,19 @@ fn median_gap(centers: &[f32]) -> f32 {
 /// 从线心序列里挑出等间距的那一撮（抵掉印章、页眉标题等杂线）。
 ///
 /// 逐根向前对齐：与上一根的距离要么≈一个步进（正常），要么≈k 个步进
-/// （中间漏了一两根线，允许重新咬合），否则丢弃。返回线心列表。
-fn regular_run(centers: &[f32], pitch: f32) -> Vec<f32> {
+/// （中间漏了一两根线，允许重新咬合），否则丢弃。返回 `(线心, 格线序号)`：
+/// 序号按步进累加，漏线时跳号，后续算 pitch / 格数都按序号而不是"检测到的根数"，
+/// 否则漏一根线会让格宽变大、列数少一。
+fn regular_run(centers: &[f32], pitch: f32) -> Vec<(f32, u32)> {
     if centers.len() < 2 || pitch <= 1.0 {
         return Vec::new();
     }
-    let mut best: Vec<f32> = Vec::new();
+    let mut best: Vec<(f32, u32)> = Vec::new();
     // 前 3 根任一都可能是网格起点（前面可能有边框/印章线）
     for start in 0..centers.len().min(3) {
-        let mut run = vec![centers[start]];
+        let mut run = vec![(centers[start], 0u32)];
         let mut last = centers[start];
+        let mut index = 0u32;
         for &c in &centers[start + 1..] {
             let d = c - last;
             if d <= pitch * 0.5 {
@@ -186,7 +203,8 @@ fn regular_run(centers: &[f32], pitch: f32) -> Vec<f32> {
             }
             let k = (d / pitch).round().max(1.0);
             if (d - k * pitch).abs() <= pitch * 0.2 {
-                run.push(c);
+                index += k as u32;
+                run.push((c, index));
                 last = c;
             }
         }
@@ -197,8 +215,38 @@ fn regular_run(centers: &[f32], pitch: f32) -> Vec<f32> {
     best
 }
 
-/// 线心序列是否落在一张等距网格上，返回 (x0, pitch, count)。
-fn grid_from_centers(centers: &[f32]) -> Option<(f32, f32, usize)> {
+/// 最小二乘拟合 `y = intercept + slope * x`，返回 (intercept, slope, 最大残差)。
+fn fit_line(points: &[(f32, f32)]) -> Option<(f32, f32, f32)> {
+    if points.len() < 2 {
+        return None;
+    }
+    let n = points.len() as f32;
+    let mean_x = points.iter().map(|p| p.0).sum::<f32>() / n;
+    let mean_y = points.iter().map(|p| p.1).sum::<f32>() / n;
+    let denom: f32 = points.iter().map(|p| (p.0 - mean_x).powi(2)).sum();
+    if denom <= 1e-6 {
+        return None;
+    }
+    let slope = points
+        .iter()
+        .map(|p| (p.0 - mean_x) * (p.1 - mean_y))
+        .sum::<f32>()
+        / denom;
+    let intercept = mean_y - slope * mean_x;
+    let max_res = points
+        .iter()
+        .map(|p| (p.1 - (intercept + slope * p.0)).abs())
+        .fold(0.0f32, f32::max);
+    Some((intercept, slope, max_res))
+}
+
+/// 线心序列是否落在一张**等距**网格上。
+///
+/// 返回 `(x0, pitch, intervals, detected_lines, max_residual)`；intervals 是首末
+/// 线之间的格数（漏线也能按序号还原），pitch 用最小二乘拟合而不是端点相除。
+/// 残差超过步进 8%（至少 1.5 缩略图像素）说明格线本身不等距（手绘/表格线），
+/// 用均匀格距硬排只会越往后越歪，直接判定识别失败。
+fn grid_from_centers(centers: &[f32]) -> Option<(f32, f32, u32, usize, f32)> {
     let pitch = median_gap(centers);
     if pitch <= 1.0 {
         return None;
@@ -207,13 +255,16 @@ fn grid_from_centers(centers: &[f32]) -> Option<(f32, f32, usize)> {
     if run.len() < 4 {
         return None;
     }
-    let x0 = run[0];
-    let x_last = *run.last().unwrap();
-    let pitch = (x_last - x0) / (run.len() - 1) as f32;
-    if pitch <= 1.0 {
+    let intervals = run.last()?.1;
+    if intervals == 0 {
         return None;
     }
-    Some((x0, pitch, run.len()))
+    let pts: Vec<(f32, f32)> = run.iter().map(|&(c, idx)| (idx as f32, c)).collect();
+    let (x0, fitted_pitch, max_res) = fit_line(&pts)?;
+    if fitted_pitch <= 1.0 || max_res > (fitted_pitch * 0.08).max(1.5) {
+        return None;
+    }
+    Some((x0, fitted_pitch, intervals, run.len(), max_res))
 }
 
 /// 线段中心：给定相邻两条横线之间的带，判断它是不是"格子行"（竖线贯穿该带）。
@@ -259,21 +310,26 @@ pub fn detect_grid(img: &RgbImage) -> Option<GridDetection> {
     }
     let small = shrink_for_detect(img);
     let (w, h) = small.dimensions();
-    let scale = src_w as f32 / w as f32;
+    // 缩略图宽高各自四舍五入，纵向必须用独立的缩放比例，否则页底坐标会累积偏差。
+    let scale_x = src_w as f32 / w as f32;
+    let scale_y = src_h as f32 / h as f32;
 
     let (col_scores, row_scores) = line_scores(&small);
     let xs = pick_lines(&col_scores, h);
     let ys = pick_lines(&row_scores, w);
 
-    let (x0_s, pitch_x, n_x) = grid_from_centers(&xs)?;
-    if n_x < 6 {
+    let (x0_s, pitch_x, cols, detected_x, max_res_x) = grid_from_centers(&xs)?;
+    if cols < 5 {
         return None;
     }
     if ys.len() < 4 {
         return None;
     }
     let n_y = ys.len();
-    let xs_kept = regular_run(&xs, pitch_x);
+    let xs_kept: Vec<f32> = regular_run(&xs, pitch_x)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
 
     // 逐条横带判定：带内有竖线 = 格子行；没有 = 行间空隙。
     // 这样不依赖"间隙交替"的假设，也天然跳过页眉边框、装订线之类的杂线。
@@ -288,57 +344,110 @@ pub fn detect_grid(img: &RgbImage) -> Option<GridDetection> {
         }
     }
 
-    let (cell_h_s, row_step_s, rows, y0_s) = if cell_bands.len() >= 2 {
-        let mut heights: Vec<f32> = cell_bands.iter().map(|(a, b)| b - a).collect();
-        heights.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let cell_h = heights[heights.len() / 2];
-        let mut steps: Vec<f32> = cell_bands
-            .windows(2)
-            .map(|w| w[1].0 - w[0].0)
-            .filter(|s| *s > cell_h * 0.9)
-            .collect();
-        if steps.is_empty() {
+    // 横向同样要求等距：行顶线位置最小二乘拟合，残差过大（手绘/表格线不均）
+    // 或格高忽大忽小都判识别失败，避免"中位数步进"把字逐行排歪。
+    let (cell_h_s, row_step_s, rows_fit, y0_s, max_res_y) = if cell_bands.len() >= 2 {
+        let tops: Vec<f32> = cell_bands.iter().map(|b| b.0).collect();
+        let pitch_y0 = median_gap(&tops);
+        if pitch_y0 <= 1.0 {
             return None;
         }
-        steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let step = steps[steps.len() / 2];
-        (cell_h, step, cell_bands.len() as u32, cell_bands[0].0)
+        let run = regular_run(&tops, pitch_y0);
+        if run.len() < 2 {
+            return None;
+        }
+        let intervals = run.last()?.1;
+        if intervals == 0 {
+            return None;
+        }
+        let pts: Vec<(f32, f32)> = run.iter().map(|&(c, idx)| (idx as f32, c)).collect();
+        let (y0_fit, step, max_res) = fit_line(&pts)?;
+        if step <= 1.0 || max_res > (step * 0.08).max(1.5) {
+            return None;
+        }
+        let mut heights: Vec<f32> = cell_bands
+            .iter()
+            .filter(|(a, _)| run.iter().any(|&(c, _)| (c - *a).abs() < 0.01))
+            .map(|(a, b)| b - a)
+            .collect();
+        if heights.is_empty() {
+            heights = cell_bands.iter().map(|(a, b)| b - a).collect();
+        }
+        heights.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let cell_h = heights[heights.len() / 2];
+        if cell_h <= 1.0 {
+            return None;
+        }
+        let max_h_dev = heights
+            .iter()
+            .map(|h| (h - cell_h).abs())
+            .fold(0.0f32, f32::max);
+        if max_h_dev > (cell_h * 0.15).max(2.0) {
+            return None;
+        }
+        (cell_h, step, intervals + 1, y0_fit, max_res)
     } else {
         // 没有"格子行"特征（纯方格纸：每条横带都有竖线，或竖线太淡）
-        // → 直接按横线间距当行步进
+        // → 直接按横线间距当行步进（同样要等距）。
         let pitch_y = median_gap(&ys);
+        if pitch_y <= 1.0 {
+            return None;
+        }
         let run = regular_run(&ys, pitch_y);
         if run.len() < 4 {
             return None;
         }
-        (pitch_y, pitch_y, (run.len() - 1) as u32, run[0])
+        let intervals = run.last()?.1;
+        if intervals == 0 {
+            return None;
+        }
+        let pts: Vec<(f32, f32)> = run.iter().map(|&(c, idx)| (idx as f32, c)).collect();
+        let (y0_fit, step, max_res) = fit_line(&pts)?;
+        if step <= 1.0 || max_res > (step * 0.08).max(1.5) {
+            return None;
+        }
+        (step, step, intervals, y0_fit, max_res)
     };
 
+    // 只保留完整落在画布内的格子行：被页边裁掉的半行不能"消费了字符却画不出来"。
+    let avail = h as f32 - y0_s - cell_h_s;
+    if avail < 0.0 {
+        return None;
+    }
+    let max_fit_rows = (avail / row_step_s).floor() as i64 + 1;
+    let rows = rows_fit.min(max_fit_rows.max(0) as u32);
+    if rows == 0 {
+        return None;
+    }
+
     // 回到原图坐标
-    let cell_w = pitch_x * scale;
-    let cell_h = cell_h_s * scale;
-    let row_step = row_step_s * scale;
+    let cell_w = pitch_x * scale_x;
+    let cell_h = cell_h_s * scale_y;
+    let row_step = row_step_s * scale_y;
     if cell_w < 8.0 || row_step < 8.0 {
         return None;
     }
 
-    // 置信度：线条够多 + 步进与中位值一致
-    let line_factor = ((n_x.min(24) as f32 - 5.0) / 15.0).clamp(0.0, 1.0);
+    // 置信度：线条够多 + 格高/行步进比例合理 + 纵横向等距拟合残差小
+    let line_factor = ((detected_x.min(24) as f32 - 5.0) / 15.0).clamp(0.0, 1.0);
     let ratio = if cell_h_s > 0.0 { (row_step_s / cell_h_s).min(cell_h_s / row_step_s) } else { 0.0 };
-    let confidence = (0.75 * line_factor + 0.25 * ratio).clamp(0.0, 1.0);
+    let regularity =
+        1.0 - (max_res_x / pitch_x).max(max_res_y / row_step_s) / 0.08;
+    let confidence =
+        (0.6 * line_factor + 0.2 * ratio + 0.2 * regularity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
 
     Some(GridDetection {
         grid: GridLayout {
-            x0: x0_s * scale,
-            y0: y0_s * scale,
+            x0: x0_s * scale_x,
+            y0: y0_s * scale_y,
             cell_w,
             row_step,
             cell_h,
-            cols: n_x.saturating_sub(1) as u32,
+            cols,
             rows,
             center: true,
         },
-        vertical_lines: n_x as u32,
+        vertical_lines: detected_x as u32,
         horizontal_lines: n_y as u32,
         confidence,
         image_size: (src_w, src_h),
@@ -346,7 +455,8 @@ pub fn detect_grid(img: &RgbImage) -> Option<GridDetection> {
 }
 
 /// 收尾标点（不允许出现在行首）。除预设的 `end_chars` 外，常见全角收尾标点
-/// 一律按此处理——作文纸惯例是把行首标点挤进上一行末格。
+/// 一律按此处理——作文纸惯例是把行首标点挤进上一行末格（一格最多挤一个，
+/// 连续第二个收尾标点仍会另起一行）。
 fn is_closing_punct(ch: char, end_chars: &str) -> bool {
     const COMMON: &str = "，。、；：！？）》」』】”’…—·";
     end_chars.contains(ch) || COMMON.contains(ch)
@@ -388,16 +498,32 @@ pub fn layout_grid_text(
         cell_w
     };
     let cell_h = if cell_h > 1.0 { cell_h } else { row_step };
-    let cols = if grid.cols > 0 {
-        grid.cols as usize
+    // 可用格数按画布边界裁剪（留 1px 浮点容差，保证预览降采样与导出判定一致）：
+    // 显式/自动格数都不能超出画布，否则会出现"字符被消费了但根本没画出来"。
+    const FIT_EPS: f32 = 1.0;
+    let usable_cols = if width as f32 + FIT_EPS >= grid.x0 + cell_w {
+        (((width as f32 + FIT_EPS - grid.x0) / cell_w).floor() as usize).max(1)
     } else {
-        (((width as f32 - grid.x0) / cell_w).floor() as usize).max(1)
+        0
+    };
+    let usable_rows = if height as f32 + FIT_EPS >= grid.y0 + cell_h {
+        (((height as f32 + FIT_EPS - grid.y0 - cell_h) / row_step).floor() as usize) + 1
+    } else {
+        0
+    };
+    let cols = if grid.cols > 0 {
+        (grid.cols as usize).min(usable_cols)
+    } else {
+        usable_cols
     };
     let rows = if grid.rows > 0 {
-        grid.rows as usize
+        (grid.rows as usize).min(usable_rows)
     } else {
-        (((height as f32 - grid.y0) / row_step).floor() as usize).max(1)
+        usable_rows
     };
+    if cols == 0 || rows == 0 {
+        return LayoutResult { mask, consumed: start };
+    }
 
     let normal_font = Normal::new(0.0, f64::from(params.font_size_sigma)).unwrap();
     let normal_strike = Normal::new(0.0, 0.15).unwrap();
@@ -418,6 +544,11 @@ pub fn layout_grid_text(
         // 只是结束这一行，不能先按"行满"换一次行、再被 `\n` 换一次
         // （那样会白跳一整行，后面的字全部错位）。
         let ch = chars[i];
+        if ch == '\r' {
+            // CRLF / 旧 Mac 换行：`\r` 不占格，紧跟的 `\n` 才换行。
+            i += 1;
+            continue;
+        }
         if ch == '\n' {
             i += 1;
             row += 1;
@@ -870,5 +1001,122 @@ mod tests {
         // 9 格 + 每个错字多占一格 → 只排得下 4 个左右，但必须正常结束不卡死
         let res = layout_grid_text(&params, &font, &mut rng, "永国中一永国中一", 0, 200, 200, &grid);
         assert!(res.consumed > 0 && res.consumed <= 9, "consumed={}", res.consumed);
+    }
+
+    /// 漏掉一根竖线（折痕/褪色）时，格宽和列数必须仍然正确（按格线序号而不是根数）。
+    #[test]
+    fn missing_vertical_line_keeps_pitch_and_columns() {
+        let mut img = essay_paper(620, 500, 50, 30);
+        // 擦掉第 6 根竖线（x = 20 + 5*50 = 270）。
+        let paper = image::Rgb([252, 252, 248]);
+        for y in 0..img.height() {
+            img.put_pixel(270, y, paper);
+        }
+        let det = detect_grid(&img).expect("漏一根竖线仍应识别出格子");
+        assert!(
+            (det.grid.cell_w - 50.0).abs() < 1.5,
+            "漏线不应把格宽拉大：{}",
+            det.grid.cell_w
+        );
+        assert_eq!(det.grid.cols, 11, "漏线不应少一列");
+        assert!((det.grid.x0 - 20.0).abs() < 2.0, "起点 x {}", det.grid.x0);
+        assert_eq!(det.vertical_lines, 11, "实际检测到的竖线根数（少 1 根）");
+    }
+
+    /// 横线间距明显不等距的手绘/表格线网格：均匀格距排不了，应拒绝而不是高置信度返回。
+    #[test]
+    fn uneven_horizontal_spacing_is_rejected() {
+        let img_w = 620u32;
+        let img_h = 460u32;
+        let mut img = RgbImage::from_pixel(img_w, img_h, image::Rgb([252, 252, 248]));
+        let line = image::Rgb([160, 60, 60]);
+        // 竖线等距但贯穿整页，横线刻意不等距（50/60/70/60/80/60）。
+        for c in 0..=10u32 {
+            let x = 20 + c * 50;
+            for y in 0..img_h {
+                img.put_pixel(x, y, line);
+            }
+        }
+        for y in [20u32, 70, 130, 200, 260, 340, 400] {
+            for x in 20..=520 {
+                img.put_pixel(x, y, line);
+            }
+        }
+        assert!(
+            detect_grid(&img).is_none(),
+            "横向不等距的网格应判定识别失败（由用户手填/更换纸张）"
+        );
+    }
+
+    /// 自动行数必须把最后一行格高算进去（旧公式少算一行）；显式 rows 超出画布时也要裁掉。
+    #[test]
+    fn auto_and_explicit_rows_are_clamped_to_canvas() {
+        let Some(font) = test_font() else {
+            eprintln!("跳过：未找到 CJK 字体");
+            return;
+        };
+        let params = HandwritingParams {
+            font_size: 26.0,
+            font_size_sigma: 0.0,
+            ..Default::default()
+        };
+        let mut rng = StdRng::seed_from_u64(13);
+
+        // 画布高 210、行步进 80、格高 50：可放 3 行（顶边 0/80/160，第 3 行底 210）。
+        let auto = GridLayout {
+            x0: 0.0,
+            y0: 0.0,
+            cell_w: 40.0,
+            row_step: 80.0,
+            cell_h: 50.0,
+            cols: 2,
+            rows: 0,
+            center: true,
+        };
+        let text: String = "永".repeat(7);
+        let res = layout_grid_text(&params, &font, &mut rng, &text, 0, 200, 210, &auto);
+        assert_eq!(res.consumed, 6, "自动行数应能放满 3 行 × 2 列 = 6 字");
+
+        // 显式 rows=10 但画布只放得下 2 行：只能消费 2×2=4 字，不能"消费了却画到画布外"。
+        let explicit = GridLayout {
+            rows: 10,
+            cell_h: 40.0,
+            row_step: 50.0,
+            ..auto
+        };
+        let res = layout_grid_text(&params, &font, &mut rng, &text, 0, 200, 130, &explicit);
+        assert_eq!(res.consumed, 4, "显式 rows 超出画布时应按实际可容纳行数裁剪");
+    }
+
+    /// CRLF 文本：`\r` 不占格，紧跟的 `\n` 只换一行。
+    #[test]
+    fn crlf_in_grid_text_does_not_add_blank_cells_or_rows() {
+        let Some(font) = test_font() else {
+            eprintln!("跳过：未找到 CJK 字体");
+            return;
+        };
+        let params = HandwritingParams {
+            font_size: 30.0,
+            font_size_sigma: 0.0,
+            ..Default::default()
+        };
+        let grid = GridLayout {
+            x0: 0.0,
+            y0: 0.0,
+            cell_w: 40.0,
+            row_step: 40.0,
+            cell_h: 40.0,
+            cols: 3,
+            rows: 2,
+            center: true,
+        };
+        let mut rng = StdRng::seed_from_u64(17);
+        let res = layout_grid_text(&params, &font, &mut rng, "永国中\r\n一", 0, 160, 120, &grid);
+        assert_eq!(res.consumed, 6, "\\r 与 \\n 都应被消费，且不额外占格");
+        let row1_col0 = (40..80)
+            .flat_map(|y| (0..40).map(move |x| y * 160 + x))
+            .filter(|&idx| res.mask[idx])
+            .count();
+        assert!(row1_col0 > 0, "「一」应落在第二行第一格");
     }
 }

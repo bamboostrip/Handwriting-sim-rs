@@ -401,7 +401,7 @@ function dismissImportNotice(): void {
               当前正文会按段落排版（多段，或带对齐/缩进/富文本样式），一字一格只作用于纯文本正文，此时不会生效。
             </div>
             <div
-              v-if="store.gridEnabled && store.mathEnabled"
+              v-if="store.gridEnabled && store.mathEnabled && !paraLayout"
               class="hint-line"
               style="margin-top: 0; margin-bottom: 0"
             >

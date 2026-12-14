@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 /// 清理外来文本的特殊字符（与原 Slint 版 to_ui_spaces 一致）：
 /// WORD JOINER 移除，NBSP/FFA0 还原普通空格。
 fn clean_text(s: &str) -> String {
-    s.replace('\u{2060}', "")
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{2060}', "")
         .replace(['\u{00a0}', '\u{ffa0}'], " ")
 }
 
