@@ -14,6 +14,7 @@ use rand::{rngs::StdRng, SeedableRng};
 
 use crate::core::font::FontFace;
 use crate::core::grid;
+use crate::core::ink;
 use crate::core::layout;
 use crate::core::math_render::MathFonts;
 use crate::core::math_scan;
@@ -21,6 +22,7 @@ use crate::core::models::{
     Align, HandwritingParams, ParamsError, Paragraph, RenderDiagnostics, TextRegion,
 };
 use crate::core::perturb;
+use crate::core::sdt::SdtStore;
 use crate::core::shapes;
 
 /// 引擎错误。
@@ -44,6 +46,8 @@ pub enum EngineError {
     Pdf(String),
     #[error("页面区域过小，无法排版任何文字（请检查边距 / 字号 / 背景尺寸）")]
     TextAreaTooSmall,
+    #[error("SDT 轨迹渲染失败：{0}")]
+    Sdt(String),
 }
 
 /// 预览降采样的最大背景宽度阈值。
@@ -67,6 +71,55 @@ type PreviewBgMap = std::collections::HashMap<(String, u64), PreviewBgEntry>;
 type PreviewBgCache = std::sync::OnceLock<std::sync::Mutex<PreviewBgMap>>;
 
 static PREVIEW_BG_CACHE: PreviewBgCache = std::sync::OnceLock::new();
+
+/// SDT 轨迹包缓存（路径 + 修改时间 → store）；打开同一个包跨预览复用字形缓存。
+type SdtCache = std::sync::Mutex<
+    std::collections::HashMap<(String, u64), Arc<SdtStore>>,
+>;
+static SDT_CACHE: std::sync::OnceLock<SdtCache> = std::sync::OnceLock::new();
+
+/// 取当前参数使用的 SDT 轨迹包（未开启返回 None；缓存最多 2 份）。
+fn sdt_store_for(params: &HandwritingParams) -> Result<Option<Arc<SdtStore>>, EngineError> {
+    if !params.sdt_enabled {
+        return Ok(None);
+    }
+    let path = params.sdt_pack_path.trim();
+    if path.is_empty() {
+        return Err(EngineError::Params(ParamsError::SdtPackMissing));
+    }
+    let mtime = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = (path.to_string(), mtime);
+    let cache = SDT_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(store) = cache.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return Ok(Some(store));
+    }
+    let store = Arc::new(SdtStore::open(Path::new(path)).map_err(EngineError::Sdt)?);
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 2 {
+            map.clear();
+        }
+        map.insert(key, store.clone());
+    }
+    Ok(Some(store))
+}
+
+/// 加载字体并挂上 SDT 轨迹包（命中轨迹的字符由轨迹画，其余回退字体轮廓）。
+fn load_font_attached(
+    path: &str,
+    size: f32,
+    sdt: &Option<Arc<SdtStore>>,
+) -> Result<FontFace, EngineError> {
+    let mut face = FontFace::load(Path::new(path), size).map_err(EngineError::Font)?;
+    if let Some(store) = sdt {
+        face.set_sdt(Some(store.clone()));
+    }
+    Ok(face)
+}
 
 /// 背景缓存键：路径 + 文件修改时间（秒），文件被替换时自动失效。
 fn bg_cache_key(path: &str) -> (String, u64) {
@@ -628,8 +681,11 @@ impl DefaultEngine {
         let default_font = match font_map.get(&params.font_path) {
             Some(f) => f.clone(),
             None => Arc::new(
-                FontFace::load(Path::new(&params.font_path), params.font_size)
-                    .map_err(EngineError::Font)?,
+                load_font_attached(
+                    &params.font_path,
+                    params.font_size,
+                    &sdt_store_for(params)?,
+                )?,
             ),
         };
         let fonts = MathFonts::global();
@@ -697,6 +753,7 @@ impl DefaultEngine {
     fn preload_fonts(
         params: &HandwritingParams,
     ) -> Result<std::collections::HashMap<String, Arc<FontFace>>, EngineError> {
+        let sdt = sdt_store_for(params)?;
         let mut map = std::collections::HashMap::new();
         let mut to_load: Vec<(String, f32)> = Vec::new();
         if !params.font_path.is_empty() {
@@ -760,7 +817,7 @@ impl DefaultEngine {
         }
         for (path, size) in to_load {
             if let std::collections::hash_map::Entry::Vacant(e) = map.entry(path) {
-                let font = FontFace::load(Path::new(e.key()), size).map_err(EngineError::Font)?;
+                let font = load_font_attached(e.key(), size, &sdt)?;
                 e.insert(Arc::new(font));
             }
         }
@@ -885,6 +942,8 @@ impl DefaultEngine {
 /// 一个框选区域的预计算条目：局部参数、页面偏移/尺寸、单页掩码、目标页。
 struct RegionEntry {
     local_params: HandwritingParams,
+    /// 打印体区域（打印语义优先，墨迹级后处理不参与）。
+    printed: bool,
     ox: usize,
     oy: usize,
     rw: usize,
@@ -954,6 +1013,7 @@ fn generate_pages_with(
 
     // ---- 区域条目：每区域独立字体/参数/随机源（对齐 `_pages_with_regions`） ----
     let mut entries: Vec<RegionEntry> = Vec::new();
+    let sdt = sdt_store_for(params)?;
     for (index, region) in params.regions.iter().enumerate() {
         if region.text.trim().is_empty() {
             continue;
@@ -963,13 +1023,15 @@ fn generate_pages_with(
         let rw = (region.w.max(1) as usize).min(width.saturating_sub(ox)).max(1);
         let rh = (region.h.max(1) as usize).min(height.saturating_sub(oy)).max(1);
         let rp = DefaultEngine::region_local_params(params, region);
+        let role = params
+            .roles
+            .iter()
+            .find(|r| r.id == region.role_id && r.id != 0);
+        let printed = region.printed || role.is_some_and(|r| r.printed || r.id == 1);
         let font_r = if let Some(cached) = font_map.get(&rp.font_path) {
             cached.clone()
         } else {
-            Arc::new(
-                FontFace::load(Path::new(&rp.font_path), rp.font_size)
-                    .map_err(EngineError::Font)?,
-            )
+            Arc::new(load_font_attached(&rp.font_path, rp.font_size, &sdt)?)
         };
         let rrand = &mut StdRng::seed_from_u64(DefaultEngine::region_seed(seed, index));
         let mut region_math = params.math_enabled.then(|| layout::MathCtx {
@@ -996,6 +1058,7 @@ fn generate_pages_with(
         }
         entries.push(RegionEntry {
             local_params: rp,
+            printed,
             ox,
             oy,
             rw,
@@ -1032,6 +1095,7 @@ fn generate_pages_with(
     }
 
     let perturb_rng = &mut StdRng::seed_from_u64(DefaultEngine::perturb_seed(seed));
+    let ink_active = params.ink.is_active();
     let mut out: Vec<RgbaImage> = Vec::with_capacity(n_pages);
     let mut ms_bg = 0u128;
     let mut ms_region = 0u128;
@@ -1045,29 +1109,89 @@ fn generate_pages_with(
         ms_bg += tp.elapsed().as_millis();
         let tp = std::time::Instant::now();
         // 区域先合成（仅在指定 target_page 渲染，重叠时主文字在上）
-        for e in &entries {
+        for (entry_index, e) in entries.iter().enumerate() {
             if page_index != e.target_page {
                 continue;
             }
-            perturb::perturb_region_into(
-                &e.mask,
-                e.rw,
-                e.rh,
-                &e.local_params,
-                perturb_rng,
-                e.ox,
-                e.oy,
-                &mut canvas,
-                width,
-                height,
-            );
+            if ink_active && !e.printed {
+                // 墨迹后处理走 alpha 层：四周留出扰动可能越界的余量。
+                let pad = ((e
+                    .local_params
+                    .perturb_x_sigma
+                    .max(e.local_params.perturb_y_sigma)
+                    * 3.0)
+                    .ceil() as usize)
+                    .max(2)
+                    + 2;
+                let (mut alpha, aw, ah) = perturb::perturbed_region_alpha(
+                    &e.mask,
+                    e.rw,
+                    e.rh,
+                    &e.local_params,
+                    perturb_rng,
+                    pad,
+                );
+                ink::apply_and_blend(
+                    &mut alpha,
+                    aw,
+                    ah,
+                    &params.ink,
+                    e.local_params.font_size,
+                    e.local_params.fill,
+                    &mut canvas,
+                    width,
+                    height,
+                    e.ox as isize - pad as isize,
+                    e.oy as isize - pad as isize,
+                    ink::effect_seed(seed, "region", page_index, entry_index),
+                );
+            } else {
+                perturb::perturb_region_into(
+                    &e.mask,
+                    e.rw,
+                    e.rh,
+                    &e.local_params,
+                    perturb_rng,
+                    e.ox,
+                    e.oy,
+                    &mut canvas,
+                    width,
+                    height,
+                );
+            }
         }
         ms_region += tp.elapsed().as_millis();
         let tp = std::time::Instant::now();
         // 主文字后合成：以当前画布为底（含区域墨迹），分层扰动/打印写入
         if page_index < main_pages.len() {
-            for layer in &main_pages[page_index].layers {
-                if layer.mask.iter().any(|&b| b) {
+            for (layer_index, layer) in main_pages[page_index].layers.iter().enumerate() {
+                if !layer.mask.iter().any(|&b| b) {
+                    continue;
+                }
+                if ink_active && !layer.style.printed {
+                    // 先按笔画扰动出墨迹 alpha 层，再做弹性 / 浓淡 / 飞白后处理。
+                    let mut alpha = perturb::perturbed_layer_alpha(
+                        &layer.mask,
+                        width,
+                        height,
+                        &layer.style,
+                        perturb_rng,
+                    );
+                    ink::apply_and_blend(
+                        &mut alpha,
+                        width,
+                        height,
+                        &params.ink,
+                        params.font_size,
+                        layer.style.fill,
+                        &mut canvas,
+                        width,
+                        height,
+                        0,
+                        0,
+                        ink::effect_seed(seed, "main", page_index, layer_index),
+                    );
+                } else {
                     perturb::perturb_styled_layer_into(
                         &layer.mask,
                         width,
@@ -1284,9 +1408,8 @@ fn load_font_if_needed(
     if !has_content {
         return Ok(None);
     }
-    FontFace::load(Path::new(&params.font_path), params.font_size)
-        .map(Some)
-        .map_err(EngineError::Font)
+    let sdt = sdt_store_for(params)?;
+    load_font_attached(&params.font_path, params.font_size, &sdt).map(Some)
 }
 
 /// 预览全页实现：降采样背景 + 等比缩放参数后走统一生成器。
@@ -2026,6 +2149,29 @@ mod tests {
     }
 
     #[test]
+    fn region_ink_effects_render_without_panic() {
+        let Some(font) = system_font() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let mut params = region_test_params(&font, &dir);
+        params.regions = vec![TextRegion {
+            x: 40,
+            y: 40,
+            w: 260,
+            h: 160,
+            text: "墨迹后处理测试".into(),
+            ..TextRegion::default()
+        }];
+        params.ink.enabled = true;
+        params.ink.elasticity = 1.0;
+        params.ink.density_jitter = 0.2;
+        params.ink.dry_brush_probability = 1.0;
+        params.ink.dry_brush_min_opacity = 0.5;
+        let pages = render_all_pages_preview(&params, 3).unwrap();
+        assert!(!pages.is_empty());
+        assert!(region_ink_mask(&pages[0]).iter().any(|&b| b), "区域墨迹后处理应仍有墨迹");
+    }
+
+    #[test]
     fn handwritten_region_renders() {
         let Some(font) = system_font() else { return };
         let dir = tempfile::tempdir().unwrap();
@@ -2398,6 +2544,114 @@ mod tests {
             let row1 = &pages[1].as_raw()[y * pw * 4..(y + 1) * pw * 4];
             assert_eq!(row, row1, "第 {y} 行背景应与首页逐像素一致");
         }
+    }
+
+    #[test]
+    fn ink_effects_change_handwriting_output() {
+        let Some(font) = system_font() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = dir.path().join("bg.png");
+        let mut img = RgbImage::new(400, 300);
+        for px in img.pixels_mut() {
+            *px = Rgb([255, 255, 255]);
+        }
+        img.save(&bg).unwrap();
+        let mut params = make_params(&font, &bg);
+        let plain = render_preview(&params, 42).unwrap().into_raw();
+        params.ink.enabled = true;
+        params.ink.elasticity = 1.0;
+        params.ink.density_jitter = 0.3;
+        params.ink.dry_brush_probability = 1.0;
+        params.ink.dry_brush_min_opacity = 0.5;
+        let inked = render_preview(&params, 42).unwrap().into_raw();
+        assert_ne!(plain, inked, "开启墨迹后处理应改变手写层输出");
+    }
+
+    #[test]
+    fn ink_effects_skip_printed_layers() {
+        let Some(font) = system_font() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = dir.path().join("bg.png");
+        let mut img = RgbImage::new(400, 300);
+        for px in img.pixels_mut() {
+            *px = Rgb([255, 255, 255]);
+        }
+        img.save(&bg).unwrap();
+        let mut params = make_params(&font, &bg);
+        params.text.clear();
+        params.paragraphs = vec![Paragraph {
+            text: String::new(),
+            runs: vec![TextRun::new(
+                "打印体不参与墨迹后处理",
+                TextRunStyle { role_id: 1, printed: true, ..Default::default() },
+            )],
+            ..Default::default()
+        }];
+        let plain = render_preview(&params, 42).unwrap().into_raw();
+        params.ink.enabled = true;
+        params.ink.elasticity = 1.0;
+        params.ink.density_jitter = 0.3;
+        params.ink.dry_brush_probability = 1.0;
+        params.ink.dry_brush_min_opacity = 0.4;
+        let inked = render_preview(&params, 42).unwrap().into_raw();
+        assert_eq!(plain, inked, "打印体层不应被墨迹后处理改动");
+    }
+
+    #[test]
+    fn sdt_pack_renders_covered_char_and_falls_back_to_font() {
+        let Some(font) = system_font() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = dir.path().join("bg.png");
+        let mut img = RgbImage::new(400, 300);
+        for px in img.pixels_mut() {
+            *px = Rgb([255, 255, 255]);
+        }
+        img.save(&bg).unwrap();
+
+        // 轨迹包目录：只包含「一」的一条横线
+        let pack = dir.path().join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        let rows = [
+            [0.0f32, 0.0, 0.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 1.0],
+        ];
+        let header = format!(
+            "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 5), }}",
+            rows.len()
+        );
+        let mut npy = Vec::new();
+        npy.extend_from_slice(b"\x93NUMPY");
+        npy.extend_from_slice(&[1u8, 0]);
+        npy.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        npy.extend_from_slice(header.as_bytes());
+        for row in &rows {
+            for v in row {
+                npy.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(pack.join("4e00.npy"), npy).unwrap();
+
+        let mut base = make_params(&font, &bg);
+        base.text = "一A".into();
+        base.math_enabled = false;
+        let base_img = render_preview(&base, 11).unwrap();
+
+        let mut on = base.clone();
+        on.sdt_enabled = true;
+        on.sdt_pack_path = pack.to_string_lossy().into_owned();
+        let on_img = render_preview(&on, 11).unwrap();
+        assert_ne!(base_img.as_raw(), on_img.as_raw(), "SDT 应改变覆盖字符的笔迹");
+
+        // 未覆盖字符（二）与拉丁字母应回退字体：同 seed 与纯字体输出逐像素一致
+        let mut fallback_base = base.clone();
+        fallback_base.text = "二A".into();
+        let fb_base = render_preview(&fallback_base, 11).unwrap();
+        let mut fallback_on = on.clone();
+        fallback_on.text = "二A".into();
+        let fb_on = render_preview(&fallback_on, 11).unwrap();
+        assert_eq!(fb_base.as_raw(), fb_on.as_raw(), "未覆盖字符应回退字体");
     }
 
     #[test]

@@ -63,7 +63,8 @@ cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-ou
 - `--allow-read <目录>` / `--allow-write <目录>` 可重复；两个都不给时默认当前工作目录。
 - 只给 `--allow-read` 时**不**允许写入；反之亦然。最小权限，不隐式放大。
 - 参数对象里的文件路径同样检查：`fontPath`、`backgroundPath`、`backgroundPages`、`roles[].fontPath`、
-  `regions[].fontPath`、`paragraphs[].runs[].style.fontPath` 都必须落在读根内。
+  `regions[].fontPath`、`paragraphs[].runs[].style.fontPath`、开启 SDT 时的 `sdtPackPath`
+  都必须落在读根内。
 - 路径先规范化（`canonicalize`）：`..`、符号链接都按真实目标判断，逃不出根目录。
 - 已存在的输出文件默认拒绝覆盖，需启动时加 `--overwrite`。
 - 输出目录不存在时会在写根内自动创建；输出**文件**的父目录必须已存在。
@@ -115,6 +116,9 @@ CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路�
 ```
 
 缺省字段回落到 UiParams 默认值。`fontPath` 与背景是必需的（引擎校验会给出中文错误）。
+可选实验字段：`sdtEnabled` + `sdtPackPath`（SDT 轨迹包，zip 或 `.npy` 目录；包内为
+`4e00.npy` 这类 float32 `(N,5)` 轨迹，未覆盖字符回退字体）；`ink`（手写层墨迹后处理
+`{ enabled, elasticity, densityJitter, dryBrushProbability, dryBrushMinOpacity }`，0~1）。
 
 ## 6. 端到端示例
 

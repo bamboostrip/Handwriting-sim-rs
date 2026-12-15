@@ -293,6 +293,113 @@ pub fn perturb_styled_layer_into(
     }
 }
 
+/// 把一层手写掩码按笔画扰动后写入 alpha 层（0/255），供墨迹级后处理使用。
+/// 随机数消耗顺序与 `perturb_styled_layer_into` 完全相同（同 seed 位置一致）。
+pub fn perturbed_layer_alpha(
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    style: &crate::core::layout::PerturbStyle,
+    rng: &mut impl Rng,
+) -> Vec<u8> {
+    let mut alpha = vec![0u8; width * height];
+    if !mask.iter().any(|&b| b) {
+        return alpha;
+    }
+    if style.is_printed() {
+        for (dst, &b) in alpha.iter_mut().zip(mask.iter()) {
+            if b {
+                *dst = 255;
+            }
+        }
+        return alpha;
+    }
+    let strokes = label_strokes(mask, width, height);
+    let n = strokes.len();
+    let dxs = normals(style.perturb_x_sigma, n, rng);
+    let dys = normals(style.perturb_y_sigma, n, rng);
+    let thetas = normals(style.perturb_theta_sigma, n, rng);
+    for (k, stroke) in strokes.iter().enumerate() {
+        write_perturbed_stroke_alpha(
+            stroke,
+            dxs[k],
+            dys[k],
+            thetas[k],
+            0,
+            0,
+            &mut alpha,
+            (width, height),
+        );
+    }
+    alpha
+}
+
+/// 区域局部墨迹的 alpha 层：四周预留 `pad` 像素，避免扰动移到区域框外的笔画被裁掉。
+/// 返回 (alpha, 宽, 高)；调用方按 (ox - pad, oy - pad) 混合回页面。
+pub fn perturbed_region_alpha(
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    params: &HandwritingParams,
+    rng: &mut impl Rng,
+    pad: usize,
+) -> (Vec<u8>, usize, usize) {
+    let pw = width + pad * 2;
+    let ph = height + pad * 2;
+    let mut alpha = vec![0u8; pw * ph];
+    if !mask.iter().any(|&b| b) {
+        return (alpha, pw, ph);
+    }
+    let strokes = label_strokes(mask, width, height);
+    let n = strokes.len();
+    let dxs = normals(params.perturb_x_sigma, n, rng);
+    let dys = normals(params.perturb_y_sigma, n, rng);
+    let thetas = normals(params.perturb_theta_sigma, n, rng);
+    for (k, stroke) in strokes.iter().enumerate() {
+        write_perturbed_stroke_alpha(
+            stroke,
+            dxs[k],
+            dys[k],
+            thetas[k],
+            pad,
+            pad,
+            &mut alpha,
+            (pw, ph),
+        );
+    }
+    (alpha, pw, ph)
+}
+
+/// 落墨到 alpha 层（0/255）。坐标越界忽略；与 `write_perturbed_stroke` 同一套变换。
+#[allow(clippy::too_many_arguments)]
+fn write_perturbed_stroke_alpha(
+    stroke: &Stroke,
+    dx: f32,
+    dy: f32,
+    theta: f32,
+    ox: usize,
+    oy: usize,
+    alpha: &mut [u8],
+    page: (usize, usize),
+) {
+    let (page_w, page_h) = page;
+    let ct = theta.cos();
+    let st = theta.sin();
+    let cx = stroke.cx;
+    let cy = stroke.cy;
+    for &(xs, ys) in &stroke.pixels {
+        let xf = xs as f32;
+        let yf = ys as f32;
+        let fx = (xf - cx) * ct + (yf - cy) * st + cx;
+        let fy = (yf - cy) * ct - (xf - cx) * st + cy;
+        let nx = (fx + dx).round() as isize + ox as isize;
+        let ny = (fy + dy).round() as isize + oy as isize;
+        if nx >= 0 && ny >= 0 && (nx as usize) < page_w && (ny as usize) < page_h {
+            alpha[ny as usize * page_w + nx as usize] = 255;
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

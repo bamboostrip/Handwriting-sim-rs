@@ -475,6 +475,15 @@ export const store = reactive({
   boundsVisible: false,
   boundsColor: "#4ca6a6",
   mathEnabled: true,
+  // ---- SDT 轨迹渲染（实验性；轨迹包由用户自行提供）----
+  sdtEnabled: false,
+  sdtPackPath: "",
+  // ---- 墨迹级后处理（界面用百分比 0~100，下发时换算成 0~1）----
+  inkEnabled: false,
+  inkElasticity: 100,
+  inkDensity: 8,
+  inkDryBrushProb: 8,
+  inkDryBrushMinOpacity: 72,
   endChars: "，。",
   startChars: "",
 
@@ -1121,6 +1130,15 @@ export function buildParams(): UiParams {
         ? { ...store.grid }
         : null,
     mathEnabled: store.mathEnabled,
+    sdtEnabled: store.sdtEnabled,
+    sdtPackPath: store.sdtPackPath.trim(),
+    ink: {
+      enabled: store.inkEnabled,
+      elasticity: num(store.inkElasticity, 100) / 100,
+      densityJitter: num(store.inkDensity, 8) / 100,
+      dryBrushProbability: num(store.inkDryBrushProb, 8) / 100,
+      dryBrushMinOpacity: num(store.inkDryBrushMinOpacity, 72) / 100,
+    },
   };
 }
 
@@ -1386,6 +1404,22 @@ export function matchSystemFont(fontName?: string | null): SystemFontItem | unde
 export async function chooseFont(): Promise<void> {
   const p = await dialogs.pickFont();
   if (typeof p === "string") store.fontPath = p;
+}
+
+/** 选择 SDT 轨迹包（.zip）；选中后自动开启轨迹渲染。 */
+export async function chooseSdtPack(): Promise<void> {
+  const p = await dialogs.pickSdtPack();
+  if (typeof p === "string") {
+    store.sdtPackPath = p;
+    store.sdtEnabled = true;
+    store.status = "已选择 SDT 轨迹包";
+  }
+}
+
+export function clearSdtPack(): void {
+  store.sdtPackPath = "";
+  store.sdtEnabled = false;
+  store.status = "已清除 SDT 轨迹包";
 }
 
 export async function chooseBackground(): Promise<void> {
@@ -1950,6 +1984,13 @@ export function applyPreset(
   store.boundsVisible = p.boundsVisible ?? false;
   store.boundsColor = normalizeHex(p.boundsColor || "#4ca6a6");
   store.mathEnabled = p.mathEnabled ?? true;
+  store.sdtEnabled = p.sdtEnabled ?? false;
+  store.sdtPackPath = p.sdtPackPath ?? "";
+  store.inkEnabled = p.ink?.enabled ?? false;
+  store.inkElasticity = Math.round(num(p.ink?.elasticity, 1) * 100);
+  store.inkDensity = Math.round(num(p.ink?.densityJitter, 0.08) * 100);
+  store.inkDryBrushProb = Math.round(num(p.ink?.dryBrushProbability, 0.08) * 100);
+  store.inkDryBrushMinOpacity = Math.round(num(p.ink?.dryBrushMinOpacity, 0.72) * 100);
   store.grid = p.grid ? { ...p.grid } : null;
   store.gridPath = p.grid ? p.backgroundPath.trim() : "";
   store.gridEnabled = !!p.grid;
@@ -2033,6 +2074,13 @@ const presetParamSnapshot = (): string =>
     startChars: store.startChars,
     gridEnabled: store.gridEnabled,
     grid: store.grid,
+    sdtEnabled: store.sdtEnabled,
+    sdtPackPath: store.sdtPackPath,
+    inkEnabled: store.inkEnabled,
+    inkElasticity: store.inkElasticity,
+    inkDensity: store.inkDensity,
+    inkDryBrushProb: store.inkDryBrushProb,
+    inkDryBrushMinOpacity: store.inkDryBrushMinOpacity,
     roles: store.roles,
   });
 

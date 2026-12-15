@@ -10,8 +10,8 @@
 
 use handwrite_sim::core::docx_io::DocxMathReport;
 use handwrite_sim::core::models::{
-    self, Align, HandwritingParams, HandwritingRole, MiswriteMode, Paragraph, StrikeoutStyle,
-    TextRegion, TextRun, TextRunStyle,
+    self, Align, HandwritingParams, HandwritingRole, InkEffects, MiswriteMode, Paragraph,
+    StrikeoutStyle, TextRegion, TextRun, TextRunStyle,
 };
 use handwrite_sim::core::shapes::{ShapeKind, ShapeSpec};
 use serde::{Deserialize, Serialize};
@@ -444,6 +444,11 @@ pub struct UiParams {
     pub grid: Option<handwrite_sim::core::grid::GridLayout>,
     /// 是否把 `$…$` / `$$…$$` 识别为公式（缺省视为开启，旧工程文件不带该字段）
     pub math_enabled: bool,
+    /// SDT 轨迹渲染：需要用户提供轨迹包（zip 或目录）
+    pub sdt_enabled: bool,
+    pub sdt_pack_path: String,
+    /// 墨迹级后处理（弹性 / 浓淡 / 飞白）
+    pub ink: InkEffects,
 }
 
 impl Default for UiParams {
@@ -481,6 +486,9 @@ impl Default for UiParams {
             bounds_color: "#4ca6a6".into(),
             grid: None,
             math_enabled: d.math_enabled,
+            sdt_enabled: false,
+            sdt_pack_path: String::new(),
+            ink: InkEffects::default(),
         }
     }
 }
@@ -771,6 +779,9 @@ impl UiParams {
             start_chars: self.start_chars.clone(),
             grid: self.grid,
             math_enabled: self.math_enabled,
+            sdt_enabled: self.sdt_enabled,
+            sdt_pack_path: self.sdt_pack_path.trim().to_string(),
+            ink: self.ink.clone(),
         })
     }
 
@@ -817,6 +828,9 @@ impl UiParams {
             bounds_color: "#4ca6a6".into(),
             grid: p.grid,
             math_enabled: p.math_enabled,
+            sdt_enabled: p.sdt_enabled,
+            sdt_pack_path: p.sdt_pack_path.clone(),
+            ink: p.ink.clone(),
         }
     }
 }
@@ -824,6 +838,29 @@ impl UiParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ink_and_sdt_fields_survive_ui_params_conversion() {
+        let mut p = UiParams::default();
+        p.sdt_enabled = true;
+        p.sdt_pack_path = "  pack.zip  ".into();
+        p.ink.enabled = true;
+        p.ink.elasticity = 0.5;
+        p.ink.density_jitter = 0.2;
+        p.ink.dry_brush_probability = 0.1;
+        p.ink.dry_brush_min_opacity = 0.6;
+        let hp = p.to_handwriting_params().unwrap();
+        assert!(hp.sdt_enabled);
+        assert_eq!(hp.sdt_pack_path, "pack.zip");
+        assert!(hp.ink.enabled);
+        assert_eq!(hp.ink.elasticity, 0.5);
+        assert_eq!(hp.ink.density_jitter, 0.2);
+        assert_eq!(hp.ink.dry_brush_probability, 0.1);
+        assert_eq!(hp.ink.dry_brush_min_opacity, 0.6);
+        let back = UiParams::from_handwriting_params(&hp);
+        assert_eq!(back.ink, p.ink);
+        assert_eq!(back.sdt_pack_path, "pack.zip");
+    }
 
     #[test]
     fn test_ui_params_roles_and_runs_roundtrip() {

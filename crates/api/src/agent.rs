@@ -304,6 +304,9 @@ fn check_params_files(policy: &FilePolicy, p: &UiParams) -> Result<(), String> {
     }
     check(policy, &p.font_path)?;
     check(policy, &p.background_path)?;
+    if p.sdt_enabled {
+        check(policy, &p.sdt_pack_path)?;
+    }
     for page in &p.background_pages {
         check(policy, page)?;
     }

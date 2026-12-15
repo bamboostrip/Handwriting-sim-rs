@@ -154,6 +154,19 @@ export interface UiShape {
   seed: number;
 }
 
+/** 墨迹级后处理参数（与 core models::InkEffects 镜像；数值 0~1） */
+export interface UiInkEffects {
+  enabled: boolean;
+  /** 弹性形变强度（1 = 参考实现的 0.003em 位移） */
+  elasticity: number;
+  /** 墨色浓淡缓慢变化幅度 */
+  densityJitter: number;
+  /** 飞白触发概率 */
+  dryBrushProbability: number;
+  /** 飞白处最低不透明度 */
+  dryBrushMinOpacity: number;
+}
+
 export interface UiParams {
   fontPath: string;
   backgroundPath: string;
@@ -189,6 +202,12 @@ export interface UiParams {
   grid?: GridLayout | null;
   /** 是否把 `$…$` / `$$…$$` 识别为公式（缺省 = 开启） */
   mathEnabled?: boolean;
+  /** 是否启用 SDT 轨迹渲染（需要轨迹包路径） */
+  sdtEnabled?: boolean;
+  /** SDT 轨迹包路径（zip 或目录，用户自行提供） */
+  sdtPackPath?: string;
+  /** 墨迹级后处理（弹性 / 浓淡 / 飞白） */
+  ink?: UiInkEffects;
 }
 
 /** 稿纸格子布局（背景原始像素坐标）：第 (行, 列) 格左上角为 (x0 + 列*cellW, y0 + 行*rowStep) */

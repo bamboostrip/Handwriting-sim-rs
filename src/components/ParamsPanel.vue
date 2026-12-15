@@ -31,6 +31,8 @@ import TextEditorModal from "./TextEditorModal.vue";
 import QuickChecklist from "./QuickChecklist.vue";
 import {
   chooseBackground,
+  chooseSdtPack,
+  clearSdtPack,
   cleanText,
   currentBackgroundLabel,
   currentFontLabel,
@@ -135,9 +137,10 @@ const contentSummary = computed(() => {
   return "还没有内容";
 });
 
-const styleSummary = computed(() =>
-  store.fontPath.trim() ? currentFontLabel() : "未选字体",
-);
+const styleSummary = computed(() => {
+  const font = store.fontPath.trim() ? currentFontLabel() : "未选字体";
+  return store.sdtEnabled ? `${font} · SDT 轨迹` : font;
+});
 const layoutSummary = computed(() => `${store.fontSize}px · 行距 ${store.lineSpacing}`);
 
 const rolesOpen = ref(false);
@@ -325,6 +328,93 @@ function dismissImportNotice(): void {
               placeholder="#RRGGBB"
               style="width: 96px"
             />
+          </div>
+
+          <div class="group-card">
+            <span class="group-legend">SDT 轨迹渲染（实验）</span>
+            <div class="field-row" style="margin-bottom: 4px">
+              <NCheckbox v-model:checked="store.sdtEnabled" :disabled="!store.sdtPackPath">
+                启用（常用汉字按笔顺轨迹画）
+              </NCheckbox>
+            </div>
+            <div class="field-row" style="margin-bottom: 4px">
+              <span class="field-label">轨迹包</span>
+              <NButton size="tiny" secondary type="primary" @click="chooseSdtPack()">
+                选择轨迹包 (.zip)
+              </NButton>
+              <NButton v-if="store.sdtPackPath" size="tiny" quaternary @click="clearSdtPack()">
+                清除
+              </NButton>
+            </div>
+            <div
+              v-if="store.sdtPackPath"
+              class="hint-line"
+              style="margin-top: 0; margin-bottom: 0; word-break: break-all"
+            >
+              {{ store.sdtPackPath }}
+            </div>
+            <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
+              轨迹包内含 4e00.npy 这类文件（参考 MarkdownToHandwrite 格式）；
+              不在包里的字符、打印体和公式仍用当前字体，开启后各角色手写汉字共用同一套轨迹。
+              轨迹包需自行准备（授权原因不内置，也不提供下载）。
+            </div>
+          </div>
+
+          <div class="group-card">
+            <span class="group-legend">墨迹质感（实验）</span>
+            <div class="field-row" style="margin-bottom: 4px">
+              <NCheckbox v-model:checked="store.inkEnabled">启用手写层墨迹后处理</NCheckbox>
+            </div>
+            <template v-if="store.inkEnabled">
+              <div class="field-row">
+                <span class="field-label">弹性形变</span>
+                <NSlider
+                  v-model:value="store.inkElasticity"
+                  :min="0"
+                  :max="100"
+                  :step="5"
+                  style="flex: 1"
+                />
+                <span style="width: 44px; text-align: center">{{ store.inkElasticity }}%</span>
+              </div>
+              <div class="field-row">
+                <span class="field-label">墨色浓淡</span>
+                <NSlider
+                  v-model:value="store.inkDensity"
+                  :min="0"
+                  :max="30"
+                  :step="0.5"
+                  style="flex: 1"
+                />
+                <span style="width: 44px; text-align: center">{{ store.inkDensity }}%</span>
+              </div>
+              <div class="field-row">
+                <span class="field-label">飞白概率</span>
+                <NSlider
+                  v-model:value="store.inkDryBrushProb"
+                  :min="0"
+                  :max="100"
+                  :step="1"
+                  style="flex: 1"
+                />
+                <span style="width: 44px; text-align: center">{{ store.inkDryBrushProb }}%</span>
+              </div>
+              <div class="field-row">
+                <span class="field-label">飞白最低墨量</span>
+                <NSlider
+                  v-model:value="store.inkDryBrushMinOpacity"
+                  :min="20"
+                  :max="100"
+                  :step="1"
+                  style="flex: 1"
+                />
+                <span style="width: 44px; text-align: center">{{ store.inkDryBrushMinOpacity }}%</span>
+              </div>
+            </template>
+            <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
+              对已画好的手写墨迹做轻微弹性形变、墨色浓淡和局部飞白；打印体不受影响。
+              默认关闭，关闭时输出与旧版本一致。
+            </div>
           </div>
 
           <div class="roles-toggle-row">

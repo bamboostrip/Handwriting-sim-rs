@@ -1009,8 +1009,16 @@ pub fn layout_paragraph_styled_with_math<'f>(
             continue;
         }
 
-        item.font
-            .rasterize(item.ch, item.size, dx, baseline_y, target_mask, width, canvas_h);
+        item.font.rasterize_styled(
+            item.ch,
+            item.size,
+            dx,
+            baseline_y,
+            target_mask,
+            width,
+            canvas_h,
+            item.style.printed,
+        );
         if item.miswrite {
             draw_miswrite(
                 target_mask,
@@ -1028,7 +1036,7 @@ pub fn layout_paragraph_styled_with_math<'f>(
                 rng,
             );
             if params.miswrite_rewrite_mode == MiswriteMode::Rewrite {
-                item.font.rasterize(
+                item.font.rasterize_styled(
                     item.correct_ch,
                     item.size,
                     item.rewrite_x + shift,
@@ -1036,6 +1044,7 @@ pub fn layout_paragraph_styled_with_math<'f>(
                     target_mask,
                     width,
                     canvas_h,
+                    item.style.printed,
                 );
             }
         }

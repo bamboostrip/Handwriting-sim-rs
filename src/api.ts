@@ -91,6 +91,7 @@ const filters = {
   document: [{ name: "文档", extensions: ["pdf", "docx"] }],
   preset: [{ name: "预设", extensions: ["json"] }],
   pdf: [{ name: "PDF", extensions: ["pdf"] }],
+  sdtPack: [{ name: "SDT 轨迹包", extensions: ["zip"] }],
 };
 
 export const dialogs = {
@@ -100,6 +101,7 @@ export const dialogs = {
   pickMarkdown: () => open({ filters: filters.markdown, multiple: false }),
   pickDocument: () => open({ filters: filters.document, multiple: false }),
   pickPreset: () => open({ filters: filters.preset, multiple: false }),
+  pickSdtPack: () => open({ filters: filters.sdtPack, multiple: false }),
   savePresetAs: (defaultDir: string) =>
     save({
       title: "保存预设",

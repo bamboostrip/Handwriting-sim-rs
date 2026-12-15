@@ -115,6 +115,18 @@ fn to_preset_map(params: &HandwritingParams) -> Map<String, Value> {
     if let Some(grid) = &params.grid {
         m.insert("grid".into(), serde_json::to_value(grid).unwrap_or(Value::Null));
     }
+    // SDT 轨迹渲染（可选）：关闭且无路径时不写，保持老预设字节级兼容
+    if params.sdt_enabled || !params.sdt_pack_path.trim().is_empty() {
+        m.insert("sdt_enabled".into(), json!(params.sdt_enabled));
+        m.insert(
+            "sdt_pack_path".into(),
+            json!(to_portable_path(params.sdt_pack_path.trim())),
+        );
+    }
+    // 墨迹级后处理：默认关闭时不写，避免污染老预设
+    if params.ink != crate::core::models::InkEffects::default() {
+        m.insert("ink".into(), serde_json::to_value(&params.ink).unwrap_or(Value::Null));
+    }
     m
 }
 
@@ -190,6 +202,17 @@ fn from_preset_map(data: &Map<String, Value>) -> Result<HandwritingParams, Prese
             }
         }
     }
+    if let Some(v) = data.get("sdt_enabled").and_then(|v| v.as_bool()) {
+        p.sdt_enabled = v;
+    }
+    if let Some(v) = str_("sdt_pack_path") {
+        p.sdt_pack_path = from_portable_path(&v);
+    }
+    if let Some(v) = data.get("ink") {
+        if let Ok(ink) = serde_json::from_value::<crate::core::models::InkEffects>(v.clone()) {
+            p.ink = ink;
+        }
+    }
     Ok(p)
 }
 
@@ -245,6 +268,35 @@ mod tests {
         assert!(loaded.paragraphs.is_empty());
         assert_eq!(loaded.font_path, p.font_path);
         assert_eq!(loaded.background_path, p.background_path);
+    }
+
+    #[test]
+    fn sdt_and_ink_settings_roundtrip_through_preset_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("features.json");
+        let mut p = sample_params();
+        p.sdt_enabled = true;
+        p.sdt_pack_path = std::env::temp_dir()
+            .join("sdt_trajectories.zip")
+            .to_string_lossy()
+            .into_owned();
+        p.ink.enabled = true;
+        p.ink.elasticity = 0.6;
+        p.ink.density_jitter = 0.12;
+        p.ink.dry_brush_probability = 0.2;
+        p.ink.dry_brush_min_opacity = 0.65;
+        save(&p, &path).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(loaded.sdt_enabled);
+        assert_eq!(loaded.sdt_pack_path, p.sdt_pack_path);
+        assert_eq!(loaded.ink, p.ink);
+
+        // 旧预设没有这两个字段：保持默认（关闭）
+        let legacy = dir.path().join("legacy.json");
+        std::fs::write(&legacy, r#"{"version":2,"params":{"font_size":40}}"#).unwrap();
+        let legacy_loaded = load(&legacy).unwrap();
+        assert!(!legacy_loaded.sdt_enabled);
+        assert_eq!(legacy_loaded.ink, crate::core::models::InkEffects::default());
     }
 
     #[test]

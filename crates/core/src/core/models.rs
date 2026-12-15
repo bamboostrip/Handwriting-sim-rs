@@ -487,6 +487,12 @@ pub enum ParamsError {
     MiswriteRate { value: f32 },
     #[error("格子参数无效：格宽 / 行步进必须大于 1px，坐标不能为负（当前 cell_w={cell_w}，row_step={row_step}）")]
     InvalidGrid { cell_w: f32, row_step: f32 },
+    #[error("已开启 SDT 轨迹渲染但未选择轨迹包")]
+    SdtPackMissing,
+    #[error("SDT 轨迹包不存在：{0}")]
+    SdtPackMissingFile(String),
+    #[error("{name} 必须在 0~1 之间：{value}")]
+    InkRange { name: &'static str, value: f32 },
 }
 
 /// 解析 `#RRGGBB` 颜色字符串（兼容不带 # 前缀的写法）。
@@ -499,6 +505,43 @@ pub fn parse_color(s: &str) -> Result<[u8; 3], ParamsError> {
     let g = u8::from_str_radix(&hex[2..4], 16).unwrap();
     let b = u8::from_str_radix(&hex[4..6], 16).unwrap();
     Ok([r, g, b])
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InkEffects {
+    /// 是否启用手写层的墨迹级后处理（打印体不参与）。
+    pub enabled: bool,
+    /// 弹性形变强度（0..=1；1.0 对应参考实现的 0.003em 位移）。
+    pub elasticity: f32,
+    /// 墨色浓淡缓慢变化幅度（0..=1；0.08 为参考默认值）。
+    pub density_jitter: f32,
+    /// 飞白触发概率（0..=1；0.08 为参考默认值）。
+    pub dry_brush_probability: f32,
+    /// 飞白处的最低不透明度（0..=1；0.72 为参考默认值）。
+    pub dry_brush_min_opacity: f32,
+}
+
+impl Default for InkEffects {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            elasticity: 1.0,
+            density_jitter: 0.08,
+            dry_brush_probability: 0.08,
+            dry_brush_min_opacity: 0.72,
+        }
+    }
+}
+
+impl InkEffects {
+    /// 是否真的会产生效果（关闭或全为 0 时与旧渲染逐字节一致）。
+    pub fn is_active(&self) -> bool {
+        self.enabled
+            && (self.elasticity > 0.0
+                || self.density_jitter > 0.0
+                || (self.dry_brush_probability > 0.0 && self.dry_brush_min_opacity < 1.0))
+    }
 }
 
 /// 一次手写模拟的完整参数。
@@ -576,6 +619,18 @@ pub struct HandwritingParams {
     /// 字符处理，整段走原代码路径——存量文档里成对的 `$` 不会被误判成公式。
     #[serde(default = "default_true")]
     pub math_enabled: bool,
+
+    // ---- SDT 轨迹渲染（可选轨迹包；未覆盖字符回退到当前字体轮廓）----
+    /// 是否启用 SDT 轨迹渲染（需要 `sdt_pack_path` 指向轨迹包）。
+    #[serde(default)]
+    pub sdt_enabled: bool,
+    /// 轨迹包路径：zip（内含 `<码点>.npy`）或目录（`<码点>.npy`），由用户自行提供。
+    #[serde(default)]
+    pub sdt_pack_path: String,
+
+    // ---- 墨迹级后处理（弹性形变 / 墨色浓淡 / 飞白）----
+    #[serde(default)]
+    pub ink: InkEffects,
 }
 
 /// `#[serde(default)]` 用的默认值：公式识别默认开启。
@@ -650,6 +705,9 @@ impl Default for HandwritingParams {
             start_chars: String::new(),
             grid: None,
             math_enabled: true,
+            sdt_enabled: false,
+            sdt_pack_path: String::new(),
+            ink: InkEffects::default(),
         }
     }
 }
@@ -719,6 +777,25 @@ impl HandwritingParams {
         }
         if !(0.0..=1.0).contains(&self.miswrite_rate) {
             return Err(ParamsError::MiswriteRate { value: self.miswrite_rate });
+        }
+        if self.sdt_enabled {
+            let pack = self.sdt_pack_path.trim();
+            if pack.is_empty() {
+                return Err(ParamsError::SdtPackMissing);
+            }
+            if !std::path::Path::new(pack).exists() {
+                return Err(ParamsError::SdtPackMissingFile(pack.to_string()));
+            }
+        }
+        for (name, value) in [
+            ("ink.elasticity", self.ink.elasticity),
+            ("ink.density_jitter", self.ink.density_jitter),
+            ("ink.dry_brush_probability", self.ink.dry_brush_probability),
+            ("ink.dry_brush_min_opacity", self.ink.dry_brush_min_opacity),
+        ] {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(ParamsError::InkRange { name, value });
+            }
         }
         if let Some(grid) = &self.grid {
             if !grid.is_valid() {

@@ -666,7 +666,16 @@ fn draw_glyph(
         let reserved_px = reserved_em * s * gs;
         let hand_px = f64::from(hand.glyph_width(render_ch, size as f32));
         let dx = px + (reserved_px - hand_px) / 2.0;
-        hand.rasterize(render_ch, size as f32, dx as f32, py as f32, mask, width, height);
+        hand.rasterize_styled(
+            render_ch,
+            size as f32,
+            dx as f32,
+            py as f32,
+            mask,
+            width,
+            height,
+            ctx.steady,
+        );
         return;
     }
 

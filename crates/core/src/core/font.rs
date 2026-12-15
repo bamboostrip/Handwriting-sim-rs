@@ -7,9 +7,11 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ab_glyph::{point, Font, FontArc, Glyph, Outline, OutlinedGlyph, PxScale, PxScaleFactor, ScaleFont};
+
+use crate::core::sdt::SdtStore;
 
 /// 字形轮廓缓存：同 (char, size) 在跨页/重复字符中反复出现，
 /// 避免每次从字体表转换曲线（对齐 Python 版 PIL FreeType 的内部字形缓存）。
@@ -30,6 +32,8 @@ pub struct FontFace {
     font: FontArc,
     size: f32,
     glyph_cache: Mutex<HashMap<(char, u32), Option<CachedGlyph>>>,
+    /// 可选的 SDT 轨迹包：命中字符用轨迹画，其余仍走字体轮廓。
+    sdt: Option<Arc<SdtStore>>,
 }
 
 impl FontFace {
@@ -38,7 +42,7 @@ impl FontFace {
         let bytes = std::fs::read(path).map_err(|e| format!("读取字体 {path:?} 失败：{e}"))?;
         let font =
             FontArc::try_from_vec(bytes).map_err(|e| format!("解析字体 {path:?} 失败：{e}"))?;
-        Ok(Self { font, size, glyph_cache: Mutex::new(HashMap::new()) })
+        Ok(Self { font, size, glyph_cache: Mutex::new(HashMap::new()), sdt: None })
     }
 
     /// 从内存字节构造（内置 KaTeX 字体用；`name` 仅用于报错）。
@@ -48,7 +52,12 @@ impl FontFace {
     /// 不必为 500 KB 的字体再复制一份。
     pub fn from_bytes(bytes: &'static [u8], size: f32, name: &str) -> Result<Self, String> {
         let font = FontArc::try_from_slice(bytes).map_err(|e| format!("解析字体 {name} 失败：{e}"))?;
-        Ok(Self { font, size, glyph_cache: Mutex::new(HashMap::new()) })
+        Ok(Self { font, size, glyph_cache: Mutex::new(HashMap::new()), sdt: None })
+    }
+
+    /// 挂上 SDT 轨迹包（引擎按参数设置；None = 纯字体渲染）。
+    pub fn set_sdt(&mut self, sdt: Option<Arc<SdtStore>>) {
+        self.sdt = sdt;
     }
 
     /// 字体是否真的有这个字（显式查字形表；.notdef 或无轮廓都算没有）。
@@ -106,6 +115,25 @@ impl FontFace {
         self.scaled(size).ascent()
     }
 
+    /// 字形墨迹框（相对基线原点）：(min_x, min_y, width, height)，像素单位。
+    /// SDT 轨迹按这个框等比缩放并放置；缺字 / 空字形返回 None。
+    pub fn glyph_ink_bounds(&self, ch: char, size: f32) -> Option<(f32, f32, f32, f32)> {
+        let cached = self.cached_glyph(ch, size)?;
+        let glyph = Glyph {
+            id: self.font.glyph_id(ch),
+            scale: PxScale::from(self.em_px(size.max(1.0))),
+            position: point(0.0, 0.0),
+        };
+        let outlined = OutlinedGlyph::new(glyph, cached.outline, cached.scale_factor);
+        let bounds = outlined.px_bounds();
+        let w = bounds.max.x - bounds.min.x;
+        let h = bounds.max.y - bounds.min.y;
+        if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        Some((bounds.min.x, bounds.min.y, w, h))
+    }
+
     /// 取 (ch, size) 的缓存轮廓（None 表示缺字），未命中时生成并缓存。
     fn cached_glyph(&self, ch: char, size: f32) -> Option<CachedGlyph> {
         let key = (ch, size.to_bits());
@@ -148,6 +176,46 @@ impl FontFace {
         width: usize,
         height: usize,
     ) {
+        self.rasterize_styled(ch, size, origin_x, origin_y, mask, width, height, false);
+    }
+
+    /// 带「打印体」标记的栅格化：手写层（`printed=false`）启用 SDT 时命中轨迹的
+    /// 字符走轨迹路径；打印体（`printed=true`）始终走字体轮廓，保持原文档观感。
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_styled(
+        &self,
+        ch: char,
+        size: f32,
+        origin_x: f32,
+        origin_y: f32,
+        mask: &mut [bool],
+        width: usize,
+        height: usize,
+        printed: bool,
+    ) {
+        if !printed {
+            if let Some(sdt) = &self.sdt {
+                if sdt.contains(ch) {
+                    let (bx, by, bw, bh) = self.glyph_ink_bounds(ch, size).unwrap_or_else(|| {
+                        let em = size.max(1.0);
+                        (0.06 * em, -0.88 * em, 0.88 * em, 0.94 * em)
+                    });
+                    if sdt.rasterize_char(
+                        ch,
+                        origin_x + bx,
+                        origin_y + by,
+                        bw,
+                        bh,
+                        size.max(1.0),
+                        mask,
+                        width,
+                        height,
+                    ) {
+                        return;
+                    }
+                }
+            }
+        }
         let Some(cached) = self.cached_glyph(ch, size) else {
             return;
         };
