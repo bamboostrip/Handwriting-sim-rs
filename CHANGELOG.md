@@ -49,7 +49,8 @@
   MarkdownToHandwrite；也支持目录路径走 CLI/MCP）。覆盖的常用汉字按笔顺折线画出，带坐标平滑扰动、
   笔宽抖动与起收笔渐细；未覆盖字符、打印体、英文数字和公式回退当前字体，字宽/行高/分页不变。
   轨迹包由用户自行提供（参考数据授权未清，不内置）；`HandwritingParams.sdt_enabled` /
-  `sdt_pack_path` 支持预设持久化。**注意：开启后各角色的手写汉字共用同一套轨迹风格。**
+  `sdt_pack_path` 支持预设持久化；打印体区域同样回退字体轮廓（不挂轨迹）。
+  **注意：开启后各角色的手写汉字共用同一套轨迹风格。**
   实测 14KB Markdown → 19 页（4096×5783、140px 楷体）：排版阶段 0.88s → 1.34s（+0.46s）。
 - **墨迹级后处理（实验，可选）**：手写层支持弹性形变、墨色浓淡、干笔飞白（参数 `ink`：
   elasticity / densityJitter / dryBrushProbability / dryBrushMinOpacity），打印体不参与；

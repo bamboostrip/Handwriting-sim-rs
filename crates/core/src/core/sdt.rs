@@ -52,6 +52,8 @@ type GlyphStrokes = Arc<Vec<Vec<[f32; 2]>>>;
 
 /// 字形缓存上限：6763 字全解压也只有十几 MB，设 4096 足够覆盖常用文档。
 const GLYPH_CACHE_LIMIT: usize = 4096;
+/// 单个字形文件大小上限：正常轨迹只有几 KB；防坏包 / 压弹把内存撑爆。
+const MAX_GLYPH_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 enum Source {
     Zip {
@@ -173,12 +175,23 @@ impl SdtStore {
 
     fn read_glyph_bytes(&self, ch: char) -> Option<Vec<u8>> {
         match &self.source {
-            Source::Dir { index } => index.get(&ch).and_then(|p| std::fs::read(p).ok()),
+            Source::Dir { index } => {
+                let path = index.get(&ch)?;
+                let len = std::fs::metadata(path).ok()?.len();
+                if len > MAX_GLYPH_FILE_BYTES {
+                    return None;
+                }
+                std::fs::read(path).ok()
+            }
             Source::Zip { reader, index } => {
                 let name = index.get(&ch)?.clone();
                 let mut guard = reader.lock().ok()?;
                 let mut entry = guard.by_name(&name).ok()?;
-                let mut buf = Vec::new();
+                let size = entry.size();
+                if size > MAX_GLYPH_FILE_BYTES {
+                    return None;
+                }
+                let mut buf = Vec::with_capacity(size as usize);
                 entry.read_to_end(&mut buf).ok()?;
                 Some(buf)
             }

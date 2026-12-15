@@ -355,7 +355,8 @@ function dismissImportNotice(): void {
             </div>
             <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
               轨迹包内含 4e00.npy 这类文件（参考 MarkdownToHandwrite 格式）；
-              不在包里的字符、打印体和公式仍用当前字体，开启后各角色手写汉字共用同一套轨迹。
+              不在包里的字符与打印体仍用当前字体，公式仍走现有公式管线；
+              开启后各角色手写汉字共用同一套轨迹。
               轨迹包需自行准备（授权原因不内置，也不提供下载）。
             </div>
           </div>
