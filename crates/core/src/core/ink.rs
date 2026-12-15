@@ -82,18 +82,23 @@ pub fn apply_and_blend(
             }
             // 形变后的包围盒可能略有扩张，重新取一次保证浓淡 / 飞白覆盖完整。
             let bbox = ink_bbox(alpha, width, height).unwrap_or(bbox);
-            if effects.density_jitter > 0.0 {
-                vary_density(alpha, width, bbox, effects.density_jitter, &mut rng);
-            }
-            if effects.dry_brush_probability > 0.0 && effects.dry_brush_min_opacity < 1.0 {
-                dry_brush(
-                    alpha,
-                    width,
-                    bbox,
-                    effects.dry_brush_probability,
-                    effects.dry_brush_min_opacity,
-                    &mut rng,
-                );
+            // 按“行墨迹带”逐行处理：每行独立取浓淡相位与飞白方向，
+            // 与参考实现按行/图块处理一致；整页共用一条渐变时几乎看不出来。
+            for band in ink_bands(alpha, width, height, bbox) {
+                if effects.density_jitter > 0.0 {
+                    vary_density(alpha, width, band, effects.density_jitter, &mut rng);
+                }
+                if effects.dry_brush_probability > 0.0 && effects.dry_brush_min_opacity < 1.0 {
+                    dry_brush(
+                        alpha,
+                        width,
+                        band,
+                        effects.dry_brush_probability,
+                        effects.dry_brush_min_opacity,
+                        em_size,
+                        &mut rng,
+                    );
+                }
             }
         }
     }
@@ -108,6 +113,55 @@ pub fn apply_and_blend(
         ox,
         oy,
     );
+}
+
+/// 把墨迹层按“连续非空行”切成行带（文字行之间通常有空行），每带返回自身包围盒。
+/// 行距很紧、上下行墨迹相接时会并成一带，按更粗的“段落带”处理，不会破坏效果。
+fn ink_bands(
+    alpha: &[u8],
+    width: usize,
+    height: usize,
+    bbox: (usize, usize, usize, usize),
+) -> Vec<(usize, usize, usize, usize)> {
+    let (min_x, min_y, max_x, max_y) = bbox;
+    if width == 0 || height == 0 || min_x >= max_x || min_y >= max_y {
+        return Vec::new();
+    }
+    let mut bands = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut band_min_x = width;
+    let mut band_max_x = 0usize;
+    for y in min_y..max_y {
+        let row = &alpha[y * width..(y + 1) * width];
+        let first = row[min_x..max_x].iter().position(|&a| a != 0);
+        match first {
+            Some(offset) => {
+                let last = row[min_x..max_x]
+                    .iter()
+                    .rposition(|&a| a != 0)
+                    .unwrap_or(offset);
+                if start.is_none() {
+                    start = Some(y);
+                }
+                band_min_x = band_min_x.min(min_x + offset);
+                band_max_x = band_max_x.max(min_x + last + 1);
+            }
+            None => {
+                if let Some(band_start) = start.take() {
+                    bands.push((band_min_x, band_start, band_max_x, y));
+                    band_min_x = width;
+                    band_max_x = 0;
+                }
+            }
+        }
+    }
+    if let Some(band_start) = start {
+        bands.push((band_min_x, band_start, band_max_x, max_y));
+    }
+    if bands.is_empty() {
+        bands.push(bbox);
+    }
+    bands
 }
 
 /// alpha（0..=255）逐像素混合进 RGB 画布；a=255 时与旧路径「直接写墨色」一致。
@@ -290,12 +344,13 @@ fn vary_density(
     let jitter = jitter.clamp(0.0, 1.0);
     let phase = rng.random_range(0.0..TAU);
     let cycles = rng.random_range(0.5..=1.8);
+    let band_gain = 1.0 - jitter * rng.random_range(0.0..=0.35);
     let span = (max_x - min_x).max(1) as f32;
     let mut flow = vec![1.0f32; width];
     for (x, item) in flow.iter_mut().enumerate().take(max_x).skip(min_x) {
         let t = (x - min_x) as f32 / span;
         let wave = 0.5 + 0.5 * (TAU * cycles * t + phase).sin();
-        *item = 1.0 - jitter * (0.3 + 0.7 * wave);
+        *item = band_gain * (1.0 - jitter * (0.3 + 0.7 * wave));
     }
     for y in min_y..max_y {
         let row_start = y * width + min_x;
@@ -316,6 +371,7 @@ fn dry_brush(
     bbox: (usize, usize, usize, usize),
     probability: f32,
     min_opacity: f32,
+    em_size: f32,
     rng: &mut StdRng,
 ) {
     if rng.random::<f32>() >= probability.clamp(0.0, 1.0) {
@@ -324,6 +380,26 @@ fn dry_brush(
     let min_opacity = min_opacity.clamp(0.0, 1.0);
     let (min_x, min_y, max_x, max_y) = bbox;
     let direction = rng.random_range(0..4u8);
+    // 低分辨率随机纹理：让飞白不是一条均匀的渐隐，而是有斑驳的干笔感。
+    // 采样粒度随字号缩放，保证导出大图与预览缩略图都有可见的浓淡层次。
+    let step = (em_size.max(1.0) * 0.10).max(2.0);
+    let grid_w = (((max_x - min_x) as f32 / step).ceil() as usize + 2).max(2);
+    let grid_h = (((max_y - min_y) as f32 / step).ceil() as usize + 2).max(2);
+    let texture: Vec<f32> = (0..grid_w * grid_h).map(|_| rng.random::<f32>()).collect();
+    let sample_texture = |x: usize, y: usize| -> f32 {
+        let fx = ((x - min_x) as f32 / step).clamp(0.0, (grid_w - 1) as f32);
+        let fy = ((y - min_y) as f32 / step).clamp(0.0, (grid_h - 1) as f32);
+        let ix = fx.floor() as usize;
+        let iy = fy.floor() as usize;
+        let ix1 = (ix + 1).min(grid_w - 1);
+        let iy1 = (iy + 1).min(grid_h - 1);
+        let tx = fx - ix as f32;
+        let ty = fy - iy as f32;
+        let top = texture[iy * grid_w + ix] * (1.0 - tx) + texture[iy * grid_w + ix1] * tx;
+        let bottom =
+            texture[iy1 * grid_w + ix] * (1.0 - tx) + texture[iy1 * grid_w + ix1] * tx;
+        top * (1.0 - ty) + bottom * ty
+    };
     match direction {
         0 | 1 => {
             let len = max_x - min_x;
@@ -338,9 +414,15 @@ fn dry_brush(
             for y in min_y..max_y {
                 let row_start = y * width + min_x;
                 let row = &mut alpha[row_start..row_start + (max_x - min_x)];
-                for (a, factor) in row.iter_mut().zip(factor.iter()) {
+                for (offset, (a, factor)) in
+                    row.iter_mut().zip(factor.iter()).enumerate()
+                {
                     if *a != 0 {
-                        *a = (f32::from(*a) * factor).round().clamp(0.0, 255.0) as u8;
+                        let x = min_x + offset;
+                        let dry = 1.0 - (1.0 - min_opacity) * sample_texture(x, y);
+                        *a = (f32::from(*a) * factor * dry)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -359,9 +441,13 @@ fn dry_brush(
                 let factor_y = factor[y - min_y];
                 let row_start = y * width + min_x;
                 let row = &mut alpha[row_start..row_start + (max_x - min_x)];
-                for a in row.iter_mut() {
+                for (offset, a) in row.iter_mut().enumerate() {
                     if *a != 0 {
-                        *a = (f32::from(*a) * factor_y).round().clamp(0.0, 255.0) as u8;
+                        let x = min_x + offset;
+                        let dry = 1.0 - (1.0 - min_opacity) * sample_texture(x, y);
+                        *a = (f32::from(*a) * factor_y * dry)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -476,5 +562,17 @@ mod tests {
         let idx = (7 * pw + 7) * 3;
         assert_eq!(&canvas[idx..idx + 3], &[1, 2, 3]);
         assert_eq!(&canvas[0..3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn ink_bands_split_text_lines_by_blank_rows() {
+        let (w, h) = (8usize, 10usize);
+        let mut alpha = vec![0u8; w * h];
+        for y in [1usize, 2, 5, 6] {
+            alpha[y * w + 2] = 255;
+            alpha[y * w + 5] = 255;
+        }
+        let bands = ink_bands(&alpha, w, h, (0, 0, w, h));
+        assert_eq!(bands, vec![(2, 1, 6, 3), (2, 5, 6, 7)]);
     }
 }

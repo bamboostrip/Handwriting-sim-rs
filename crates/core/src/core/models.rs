@@ -514,11 +514,11 @@ pub struct InkEffects {
     pub enabled: bool,
     /// 弹性形变强度（0..=1；1.0 对应参考实现的 0.003em 位移）。
     pub elasticity: f32,
-    /// 墨色浓淡缓慢变化幅度（0..=1；0.08 为参考默认值）。
+    /// 墨色浓淡缓慢变化幅度（0..=1；默认 0.15，参考实现默认 0.08）。
     pub density_jitter: f32,
-    /// 飞白触发概率（0..=1；0.08 为参考默认值）。
+    /// 飞白触发概率（0..=1；默认 0.25，按行触发）。
     pub dry_brush_probability: f32,
-    /// 飞白处的最低不透明度（0..=1；0.72 为参考默认值）。
+    /// 飞白处的最低不透明度（0..=1；默认 0.65，参考实现默认 0.72）。
     pub dry_brush_min_opacity: f32,
 }
 
@@ -527,9 +527,9 @@ impl Default for InkEffects {
         Self {
             enabled: false,
             elasticity: 1.0,
-            density_jitter: 0.08,
-            dry_brush_probability: 0.08,
-            dry_brush_min_opacity: 0.72,
+            density_jitter: 0.15,
+            dry_brush_probability: 0.25,
+            dry_brush_min_opacity: 0.65,
         }
     }
 }

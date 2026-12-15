@@ -383,8 +383,8 @@ function dismissImportNotice(): void {
                 <NSlider
                   v-model:value="store.inkDensity"
                   :min="0"
-                  :max="30"
-                  :step="0.5"
+                  :max="60"
+                  :step="1"
                   style="flex: 1"
                 />
                 <span style="width: 44px; text-align: center">{{ store.inkDensity }}%</span>
@@ -413,8 +413,9 @@ function dismissImportNotice(): void {
               </div>
             </template>
             <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
-              对已画好的手写墨迹做轻微弹性形变、墨色浓淡和局部飞白；打印体不受影响。
-              默认关闭，关闭时输出与旧版本一致。
+              对已画好的手写墨迹逐行做弹性形变、墨色浓淡和局部飞白；打印体不受影响。
+              默认关闭，关闭时输出与旧版本一致。想看得明显：浓淡调高、飞白概率 100%，
+              最低墨量调到 20%~40%。
             </div>
           </div>
 

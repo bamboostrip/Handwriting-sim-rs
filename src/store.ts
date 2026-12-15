@@ -481,9 +481,9 @@ export const store = reactive({
   // ---- 墨迹级后处理（界面用百分比 0~100，下发时换算成 0~1）----
   inkEnabled: false,
   inkElasticity: 100,
-  inkDensity: 8,
-  inkDryBrushProb: 8,
-  inkDryBrushMinOpacity: 72,
+  inkDensity: 15,
+  inkDryBrushProb: 25,
+  inkDryBrushMinOpacity: 65,
   endChars: "，。",
   startChars: "",
 
@@ -1135,9 +1135,9 @@ export function buildParams(): UiParams {
     ink: {
       enabled: store.inkEnabled,
       elasticity: num(store.inkElasticity, 100) / 100,
-      densityJitter: num(store.inkDensity, 8) / 100,
-      dryBrushProbability: num(store.inkDryBrushProb, 8) / 100,
-      dryBrushMinOpacity: num(store.inkDryBrushMinOpacity, 72) / 100,
+      densityJitter: num(store.inkDensity, 15) / 100,
+      dryBrushProbability: num(store.inkDryBrushProb, 25) / 100,
+      dryBrushMinOpacity: num(store.inkDryBrushMinOpacity, 65) / 100,
     },
   };
 }
@@ -1988,9 +1988,9 @@ export function applyPreset(
   store.sdtPackPath = p.sdtPackPath ?? "";
   store.inkEnabled = p.ink?.enabled ?? false;
   store.inkElasticity = Math.round(num(p.ink?.elasticity, 1) * 100);
-  store.inkDensity = Math.round(num(p.ink?.densityJitter, 0.08) * 100);
-  store.inkDryBrushProb = Math.round(num(p.ink?.dryBrushProbability, 0.08) * 100);
-  store.inkDryBrushMinOpacity = Math.round(num(p.ink?.dryBrushMinOpacity, 0.72) * 100);
+  store.inkDensity = Math.round(num(p.ink?.densityJitter, 0.15) * 100);
+  store.inkDryBrushProb = Math.round(num(p.ink?.dryBrushProbability, 0.25) * 100);
+  store.inkDryBrushMinOpacity = Math.round(num(p.ink?.dryBrushMinOpacity, 0.65) * 100);
   store.grid = p.grid ? { ...p.grid } : null;
   store.gridPath = p.grid ? p.backgroundPath.trim() : "";
   store.gridEnabled = !!p.grid;
