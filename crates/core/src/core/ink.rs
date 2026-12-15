@@ -142,11 +142,10 @@ fn blend_alpha(
         let src_row = &alpha[(skip_y + y) * width + skip_x..(skip_y + y) * width + skip_x + copy_w];
         let dst_base = ((dst_y + y) * page_width + dst_x) * 3;
         let dst_row = &mut canvas[dst_base..dst_base + copy_w * 3];
-        for (x, &a) in src_row.iter().enumerate() {
+        for (&a, px) in src_row.iter().zip(dst_row.as_chunks_mut::<3>().0.iter_mut()) {
             if a == 0 {
                 continue;
             }
-            let px = &mut dst_row[x * 3..x * 3 + 3];
             if a == 255 {
                 px[0] = fill[0];
                 px[1] = fill[1];
@@ -218,8 +217,7 @@ fn warp_elastic(
     let mut out = vec![0u8; width * height];
     for y in min_y..max_y {
         let row = &alpha[y * width..(y + 1) * width];
-        for x in min_x..max_x {
-            let a = row[x];
+        for (x, &a) in row.iter().enumerate().take(max_x).skip(min_x) {
             if a == 0 {
                 continue;
             }
@@ -300,11 +298,11 @@ fn vary_density(
         *item = 1.0 - jitter * (0.3 + 0.7 * wave);
     }
     for y in min_y..max_y {
-        let row = &mut alpha[y * width..(y + 1) * width];
-        for x in min_x..max_x {
-            let a = row[x];
-            if a != 0 {
-                row[x] = (f32::from(a) * flow[x]).round().clamp(0.0, 255.0) as u8;
+        let row_start = y * width + min_x;
+        let row = &mut alpha[row_start..row_start + (max_x - min_x)];
+        for (a, factor) in row.iter_mut().zip(flow[min_x..max_x].iter()) {
+            if *a != 0 {
+                *a = (f32::from(*a) * factor).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -338,11 +336,11 @@ fn dry_brush(
                 factor.reverse();
             }
             for y in min_y..max_y {
-                let row = &mut alpha[y * width..(y + 1) * width];
-                for x in min_x..max_x {
-                    let a = row[x];
-                    if a != 0 {
-                        row[x] = (f32::from(a) * factor[x - min_x]).round().clamp(0.0, 255.0) as u8;
+                let row_start = y * width + min_x;
+                let row = &mut alpha[row_start..row_start + (max_x - min_x)];
+                for (a, factor) in row.iter_mut().zip(factor.iter()) {
+                    if *a != 0 {
+                        *a = (f32::from(*a) * factor).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -359,11 +357,11 @@ fn dry_brush(
             }
             for y in min_y..max_y {
                 let factor_y = factor[y - min_y];
-                let row = &mut alpha[y * width..(y + 1) * width];
-                for x in min_x..max_x {
-                    let a = row[x];
-                    if a != 0 {
-                        row[x] = (f32::from(a) * factor_y).round().clamp(0.0, 255.0) as u8;
+                let row_start = y * width + min_x;
+                let row = &mut alpha[row_start..row_start + (max_x - min_x)];
+                for a in row.iter_mut() {
+                    if *a != 0 {
+                        *a = (f32::from(*a) * factor_y).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -420,7 +418,6 @@ mod tests {
                 alpha[y * w + x] = 255;
             }
         }
-        let before = alpha.clone();
         let mut effects = style();
         effects.elasticity = 1.0;
         let mut canvas = vec![255u8; w * h * 3];
@@ -439,8 +436,7 @@ mod tests {
             7,
         );
         // 黑墨应仍在附近，但像素分布被轻微改变
-        assert!(canvas.chunks_exact(3).any(|px| px == [0, 0, 0]));
-        let _ = before;
+        assert!(canvas.as_chunks::<3>().0.iter().any(|px| px == &[0, 0, 0]));
     }
 
     #[test]

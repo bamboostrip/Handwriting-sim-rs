@@ -841,14 +841,18 @@ mod tests {
 
     #[test]
     fn ink_and_sdt_fields_survive_ui_params_conversion() {
-        let mut p = UiParams::default();
-        p.sdt_enabled = true;
-        p.sdt_pack_path = "  pack.zip  ".into();
-        p.ink.enabled = true;
-        p.ink.elasticity = 0.5;
-        p.ink.density_jitter = 0.2;
-        p.ink.dry_brush_probability = 0.1;
-        p.ink.dry_brush_min_opacity = 0.6;
+        let p = UiParams {
+            sdt_enabled: true,
+            sdt_pack_path: "  pack.zip  ".into(),
+            ink: InkEffects {
+                enabled: true,
+                elasticity: 0.5,
+                density_jitter: 0.2,
+                dry_brush_probability: 0.1,
+                dry_brush_min_opacity: 0.6,
+            },
+            ..UiParams::default()
+        };
         let hp = p.to_handwriting_params().unwrap();
         assert!(hp.sdt_enabled);
         assert_eq!(hp.sdt_pack_path, "pack.zip");

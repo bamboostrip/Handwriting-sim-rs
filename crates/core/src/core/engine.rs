@@ -1521,7 +1521,7 @@ fn preview_pages_impl_with_diag(
 /// 把 RGB 缓冲包装为 RGBA 图像（前景不透明）。
 fn rgba_from_rgb(rgb: &[u8], width: usize, height: usize) -> RgbaImage {
     let mut buf = vec![255u8; rgb.len() / 3 * 4];
-    for (dst, px) in buf.chunks_exact_mut(4).zip(rgb.as_chunks::<3>().0) {
+    for (dst, px) in buf.as_chunks_mut::<4>().0.iter_mut().zip(rgb.as_chunks::<3>().0) {
         dst[0] = px[0];
         dst[1] = px[1];
         dst[2] = px[2];

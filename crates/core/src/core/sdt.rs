@@ -164,7 +164,7 @@ impl SdtStore {
         let parsed = self
             .read_glyph_bytes(ch)
             .and_then(|bytes| parse_npy(&bytes).ok())
-            .map(|strokes| Arc::new(strokes));
+            .map(Arc::new);
         let mut cache = self.glyphs.lock().ok()?;
         if cache.len() >= GLYPH_CACHE_LIMIT {
             cache.clear();
@@ -397,10 +397,8 @@ fn parse_npy(bytes: &[u8]) -> Result<Vec<Vec<[f32; 2]>>, String> {
             break;
         }
         current.push([x, y]);
-        if stroke_end {
-            if !current.is_empty() {
-                strokes.push(std::mem::take(&mut current));
-            }
+        if stroke_end && !current.is_empty() {
+            strokes.push(std::mem::take(&mut current));
         }
     }
     if !current.is_empty() {
@@ -640,7 +638,7 @@ fn draw_capsule(
     for y in min_y..=max_y {
         let py = y as f32 + 0.5;
         let row = &mut mask[y * width..(y + 1) * width];
-        for x in min_x..=max_x {
+        for (x, cell) in row.iter_mut().enumerate().take(max_x + 1).skip(min_x) {
             let px = x as f32 + 0.5;
             let t = if len2 > 1e-6 {
                 (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
@@ -652,7 +650,7 @@ fn draw_capsule(
             let ddx = px - qx;
             let ddy = py - qy;
             if ddx * ddx + ddy * ddy <= r2 {
-                row[x] = true;
+                *cell = true;
             }
         }
     }
