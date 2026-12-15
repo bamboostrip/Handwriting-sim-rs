@@ -419,7 +419,10 @@ fn dry_brush(
                 {
                     if *a != 0 {
                         let x = min_x + offset;
-                        let dry = 1.0 - (1.0 - min_opacity) * sample_texture(x, y);
+                        let n = sample_texture(x, y);
+                        // n³ 让斑驳集中在少数区域：避免整行均匀变灰，
+                        // 保留大部分浓墨、局部出现干笔缺墨。
+                        let dry = 1.0 - (1.0 - min_opacity) * n * n * n;
                         *a = (f32::from(*a) * factor * dry)
                             .round()
                             .clamp(0.0, 255.0) as u8;
@@ -444,7 +447,8 @@ fn dry_brush(
                 for (offset, a) in row.iter_mut().enumerate() {
                     if *a != 0 {
                         let x = min_x + offset;
-                        let dry = 1.0 - (1.0 - min_opacity) * sample_texture(x, y);
+                        let n = sample_texture(x, y);
+                        let dry = 1.0 - (1.0 - min_opacity) * n * n * n;
                         *a = (f32::from(*a) * factor_y * dry)
                             .round()
                             .clamp(0.0, 255.0) as u8;
