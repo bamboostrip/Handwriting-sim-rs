@@ -121,6 +121,32 @@ fn load_font_attached(
     Ok(face)
 }
 
+/// 区域是否按打印体渲染（区域自身、或绑定角色带打印标记）。
+fn region_is_printed(params: &HandwritingParams, region: &TextRegion) -> bool {
+    if region.printed {
+        return true;
+    }
+    params
+        .roles
+        .iter()
+        .find(|r| r.id == region.role_id && r.id != 0)
+        .is_some_and(|r| r.printed || r.id == 1)
+}
+
+/// 不含 SDT 的字体表副本：打印体区域仍须走字体轮廓，连 run 级字体覆盖一起回退。
+fn build_plain_font_map(
+    font_map: &std::collections::HashMap<String, Arc<FontFace>>,
+) -> Result<std::collections::HashMap<String, Arc<FontFace>>, EngineError> {
+    let mut out = std::collections::HashMap::with_capacity(font_map.len());
+    for (path, face) in font_map {
+        out.insert(
+            path.clone(),
+            Arc::new(load_font_attached(path, face.size(), &None)?),
+        );
+    }
+    Ok(out)
+}
+
 /// 背景缓存键：路径 + 文件修改时间（秒），文件被替换时自动失效。
 fn bg_cache_key(path: &str) -> (String, u64) {
     let mtime = std::fs::metadata(path)
@@ -677,18 +703,16 @@ impl DefaultEngine {
         if !params.math_enabled {
             return Ok(out);
         }
+        let sdt = sdt_store_for(params)?;
         let font_map = DefaultEngine::preload_fonts(params)?;
         let default_font = match font_map.get(&params.font_path) {
             Some(f) => f.clone(),
             None => Arc::new(
-                load_font_attached(
-                    &params.font_path,
-                    params.font_size,
-                    &sdt_store_for(params)?,
-                )?,
+                load_font_attached(&params.font_path, params.font_size, &sdt)?,
             ),
         };
         let fonts = MathFonts::global();
+        let mut plain_fonts: Option<std::collections::HashMap<String, Arc<FontFace>>> = None;
         for (index, region) in params.regions.iter().enumerate() {
             let has_math = math_scan::contains_math(&region.text)
                 || region.paragraphs.iter().any(|p| {
@@ -699,10 +723,23 @@ impl DefaultEngine {
                 continue;
             }
             let rp = DefaultEngine::region_local_params(params, region);
-            let font_r = font_map
-                .get(&rp.font_path)
-                .cloned()
-                .unwrap_or_else(|| default_font.clone());
+            let printed = region_is_printed(params, region);
+            let font_source: &std::collections::HashMap<String, Arc<FontFace>> =
+                if printed && sdt.is_some() {
+                    if plain_fonts.is_none() {
+                        plain_fonts = Some(build_plain_font_map(&font_map)?);
+                    }
+                    plain_fonts.as_ref().unwrap()
+                } else {
+                    &font_map
+                };
+            let font_r = if let Some(f) = font_source.get(&rp.font_path) {
+                f.clone()
+            } else if printed {
+                Arc::new(load_font_attached(&rp.font_path, rp.font_size, &None)?)
+            } else {
+                default_font.clone()
+            };
             let (rw, rh) = (region.w.max(1) as usize, region.h.max(1) as usize);
             let mut rng = StdRng::seed_from_u64(DefaultEngine::region_seed(self.seed, index));
             let mut ctx = layout::MathCtx {
@@ -716,7 +753,7 @@ impl DefaultEngine {
                 region,
                 &rp,
                 &font_r,
-                &font_map,
+                font_source,
                 &mut rng,
                 rw,
                 rh,
@@ -1014,6 +1051,7 @@ fn generate_pages_with(
     // ---- 区域条目：每区域独立字体/参数/随机源（对齐 `_pages_with_regions`） ----
     let mut entries: Vec<RegionEntry> = Vec::new();
     let sdt = sdt_store_for(params)?;
+    let mut plain_fonts: Option<std::collections::HashMap<String, Arc<FontFace>>> = None;
     for (index, region) in params.regions.iter().enumerate() {
         if region.text.trim().is_empty() {
             continue;
@@ -1023,13 +1061,21 @@ fn generate_pages_with(
         let rw = (region.w.max(1) as usize).min(width.saturating_sub(ox)).max(1);
         let rh = (region.h.max(1) as usize).min(height.saturating_sub(oy)).max(1);
         let rp = DefaultEngine::region_local_params(params, region);
-        let role = params
-            .roles
-            .iter()
-            .find(|r| r.id == region.role_id && r.id != 0);
-        let printed = region.printed || role.is_some_and(|r| r.printed || r.id == 1);
-        let font_r = if let Some(cached) = font_map.get(&rp.font_path) {
+        let printed = region_is_printed(params, region);
+        // 打印体区域：连 run 级字体覆盖都不能挂 SDT（打印语义始终占优）。
+        let font_source: &std::collections::HashMap<String, Arc<FontFace>> =
+            if printed && sdt.is_some() {
+                if plain_fonts.is_none() {
+                    plain_fonts = Some(build_plain_font_map(&font_map)?);
+                }
+                plain_fonts.as_ref().unwrap()
+            } else {
+                &font_map
+            };
+        let font_r = if let Some(cached) = font_source.get(&rp.font_path) {
             cached.clone()
+        } else if printed {
+            Arc::new(load_font_attached(&rp.font_path, rp.font_size, &None)?)
         } else {
             Arc::new(load_font_attached(&rp.font_path, rp.font_size, &sdt)?)
         };
@@ -1046,7 +1092,7 @@ fn generate_pages_with(
             region,
             &rp,
             &font_r,
-            &font_map,
+            font_source,
             rrand,
             rw,
             rh,
@@ -2655,6 +2701,51 @@ mod tests {
         fallback_on.text = "二A".into();
         let fb_on = render_preview(&fallback_on, 11).unwrap();
         assert_eq!(fb_base.as_raw(), fb_on.as_raw(), "未覆盖字符应回退字体");
+    }
+
+    #[test]
+    fn sdt_does_not_override_printed_region() {
+        let Some(font) = system_font() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        // 仅包含「一」的轨迹包
+        let rows = [
+            [0.0f32, 0.0, 0.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 1.0],
+        ];
+        let header = format!(
+            "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 5), }}",
+            rows.len()
+        );
+        let mut npy = Vec::new();
+        npy.extend_from_slice(b"\x93NUMPY");
+        npy.extend_from_slice(&[1u8, 0]);
+        npy.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        npy.extend_from_slice(header.as_bytes());
+        for row in &rows {
+            for v in row {
+                npy.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(pack.join("4e00.npy"), npy).unwrap();
+
+        let mut params = region_test_params(&font, &dir);
+        params.regions = vec![TextRegion {
+            x: 40,
+            y: 40,
+            w: 260,
+            h: 160,
+            text: "一".into(),
+            printed: true,
+            ..TextRegion::default()
+        }];
+        let plain = render_preview(&params, 5).unwrap().into_raw();
+        params.sdt_enabled = true;
+        params.sdt_pack_path = pack.to_string_lossy().into_owned();
+        let with_sdt = render_preview(&params, 5).unwrap().into_raw();
+        assert_eq!(plain, with_sdt, "打印体区域应保持字体轮廓，不被 SDT 替换");
     }
 
     #[test]
