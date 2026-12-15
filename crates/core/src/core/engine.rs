@@ -1115,14 +1115,17 @@ fn generate_pages_with(
             }
             if ink_active && !e.printed {
                 // 墨迹后处理走 alpha 层：四周留出扰动可能越界的余量。
-                let pad = ((e
+                // 平移与旋转（绕笔画包围盒中心）都会把墨迹推出区域框：
+                // 位移按 3σ 取上界，旋转项用区域对角线一半作为最大半径；上限 512px
+                // 防止极端参数把 alpha 缓冲撑爆。
+                let diag = ((e.rw * e.rw + e.rh * e.rh) as f32).sqrt();
+                let shift = e
                     .local_params
                     .perturb_x_sigma
                     .max(e.local_params.perturb_y_sigma)
-                    * 3.0)
-                    .ceil() as usize)
-                    .max(2)
-                    + 2;
+                    .max(0.0)
+                    + 0.5 * diag * e.local_params.perturb_theta_sigma.max(0.0);
+                let pad = ((shift * 3.0).ceil() as usize).clamp(2, 512) + 2;
                 let (mut alpha, aw, ah) = perturb::perturbed_region_alpha(
                     &e.mask,
                     e.rw,
