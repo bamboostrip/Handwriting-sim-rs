@@ -903,8 +903,8 @@ fn generate_pages_with(
     params: &HandwritingParams,
     font: Option<&FontFace>,
     seed: u64,
-    first_background: RgbImage,
-    page_background: &dyn Fn(usize) -> Result<RgbImage, EngineError>,
+    first_background: Arc<RgbImage>,
+    page_background: &dyn Fn(usize) -> Result<Arc<RgbImage>, EngineError>,
     diag: &mut RenderDiagnostics,
 ) -> Result<Vec<RgbaImage>, EngineError> {
     let width = first_background.width() as usize;
@@ -913,6 +913,7 @@ fn generate_pages_with(
     // 公式上下文：`math_enabled = false` 时给 None，整条流水线退回原路径。
     let math_fonts = MathFonts::global();
     let math_seed = seed ^ 0x9E37_79B9_7F4A_7C15;
+    let t_stage = std::time::Instant::now();
 
     // 纯图形/纯背景文档不需要字体：此时不要预加载（否则一个失效的 font_path
     // 会让「只画符号」的文档报 Font 错误，与「图形不依赖字体」的设计矛盾）。
@@ -946,6 +947,7 @@ fn generate_pages_with(
     if let Some(ctx) = main_math {
         diag.math.extend(ctx.diag);
     }
+    dbg_log("主文字逐页掩码完成", t_stage.elapsed().as_millis());
     if stalled {
         return Err(EngineError::TextAreaTooSmall);
     }
@@ -1031,9 +1033,17 @@ fn generate_pages_with(
 
     let perturb_rng = &mut StdRng::seed_from_u64(DefaultEngine::perturb_seed(seed));
     let mut out: Vec<RgbaImage> = Vec::with_capacity(n_pages);
+    let mut ms_bg = 0u128;
+    let mut ms_region = 0u128;
+    let mut ms_main = 0u128;
+    let mut ms_shape = 0u128;
+    let mut ms_rgba = 0u128;
     for page_index in 0..n_pages {
+        let tp = std::time::Instant::now();
         let bg = page_background(page_index)?;
         let mut canvas = bg.as_raw().clone();
+        ms_bg += tp.elapsed().as_millis();
+        let tp = std::time::Instant::now();
         // 区域先合成（仅在指定 target_page 渲染，重叠时主文字在上）
         for e in &entries {
             if page_index != e.target_page {
@@ -1052,6 +1062,8 @@ fn generate_pages_with(
                 height,
             );
         }
+        ms_region += tp.elapsed().as_millis();
+        let tp = std::time::Instant::now();
         // 主文字后合成：以当前画布为底（含区域墨迹），分层扰动/打印写入
         if page_index < main_pages.len() {
             for layer in &main_pages[page_index].layers {
@@ -1067,6 +1079,8 @@ fn generate_pages_with(
                 }
             }
         }
+        ms_main += tp.elapsed().as_millis();
+        let tp = std::time::Instant::now();
         // 图形标注最后合成（批注语义：默认压在文字之上）。
         //
         // **逐个图形合成，而不是按颜色合并**：
@@ -1125,8 +1139,17 @@ fn generate_pages_with(
                 }
             }
         }
+        ms_shape += tp.elapsed().as_millis();
+        let tp = std::time::Instant::now();
         out.push(rgba_from_rgb(&canvas, width, height));
+        ms_rgba += tp.elapsed().as_millis();
     }
+    dbg_log(
+        &format!(
+            "合成阶段合计：背景取页 {ms_bg}ms / 区域扰动 {ms_region}ms / 主文字扰动 {ms_main}ms / 图形 {ms_shape}ms / RGBA 转换 {ms_rgba}ms"
+        ),
+        t_stage.elapsed().as_millis(),
+    );
     Ok(out)
 }
 
@@ -1141,21 +1164,33 @@ impl DefaultEngine {
         params.validate_with(false)?;
         let has_content = has_renderable_content(params);
         let font = load_font_if_needed(params, has_content)?;
-        let background = Self::load_background(&params.background_path)?;
+        let background = Arc::new(Self::load_background(&params.background_path)?);
         dbg_log(
             &format!("字体+背景加载完成（背景 {}x{}）", background.width(), background.height()),
             t0.elapsed().as_millis(),
         );
         let first_w = background.width();
         let first_h = background.height();
-        let bg_for_closure = background.clone();
-        let page_background = move |index: usize| -> Result<RgbImage, EngineError> {
-            if index == 0 {
+        let bg_for_closure = Arc::clone(&background);
+        // 背景页复用：同一路径只在首次出现时解码/缩放，之后克隆 Arc 共享。
+        // 没有多页底图时所有页都是同一张纸，原来每页重新解码 24MP 背景；
+        // 多页底图超出页数时复用最后一页，也命中这里的缓存。
+        let last_page_bg: std::cell::RefCell<Option<(String, Arc<RgbImage>)>> =
+            std::cell::RefCell::new(None);
+        let page_background = move |index: usize| -> Result<Arc<RgbImage>, EngineError> {
+            let path = Self::background_page_path(params, index);
+            if index == 0 || path == params.background_path {
                 return Ok(bg_for_closure.clone());
             }
-            let path = Self::background_page_path(params, index);
+            if let Some((cached_path, img)) = last_page_bg.borrow().as_ref() {
+                if *cached_path == path {
+                    return Ok(img.clone());
+                }
+            }
             let img = Self::load_background(&path)?;
-            Ok(Self::resize_to_size(img, first_w, first_h))
+            let img = Arc::new(Self::resize_to_size(img, first_w, first_h));
+            *last_page_bg.borrow_mut() = Some((path, img.clone()));
+            Ok(img)
         };
         let mut diag = RenderDiagnostics::default();
         let pages = generate_pages_with(
@@ -1280,17 +1315,30 @@ fn preview_pages_impl_with_diag(
     let (background, scaled) = DefaultEngine::load_background_for_preview(params)?;
     let (width, height) = (background.width() as usize, background.height() as usize);
     dbg_log(&format!("画布 {width}x{height}，开始排版"), t0.elapsed().as_millis());
+    let background = Arc::new(background);
     let first_w = background.width();
     let first_h = background.height();
-    let bg_for_closure = background.clone();
-    let page_background = move |index: usize| -> Result<RgbImage, EngineError> {
-        if index == 0 {
+    let first_path = params.background_path.clone();
+    let bg_for_closure = Arc::clone(&background);
+    // 预览后续页与首页同纸时直接复用预览底图（已按预览尺寸缩放并缓存），
+    // 避免每页重复解码整张背景再走慢速 Lanczos 缩放。
+    let last_page_bg: std::cell::RefCell<Option<(String, Arc<RgbImage>)>> =
+        std::cell::RefCell::new(None);
+    let page_background = move |index: usize| -> Result<Arc<RgbImage>, EngineError> {
+        let path = DefaultEngine::background_page_path(params, index);
+        if index == 0 || path == first_path {
             return Ok(bg_for_closure.clone());
         }
         // 预览路径的后续文档页：加载原图后缩放到首页缩略图尺寸
-        let path = DefaultEngine::background_page_path(params, index);
+        if let Some((cached_path, img)) = last_page_bg.borrow().as_ref() {
+            if *cached_path == path {
+                return Ok(img.clone());
+            }
+        }
         let img = DefaultEngine::load_background(&path)?;
-        Ok(DefaultEngine::resize_to_size(img, first_w, first_h))
+        let img = Arc::new(DefaultEngine::resize_to_size(img, first_w, first_h));
+        *last_page_bg.borrow_mut() = Some((path, img.clone()));
+        Ok(img)
     };
     let mut diag = RenderDiagnostics::default();
     let pages = generate_pages_with(&scaled, font.as_ref(), seed, background, &page_background, &mut diag)?;
@@ -1300,9 +1348,11 @@ fn preview_pages_impl_with_diag(
 
 /// 把 RGB 缓冲包装为 RGBA 图像（前景不透明）。
 fn rgba_from_rgb(rgb: &[u8], width: usize, height: usize) -> RgbaImage {
-    let mut buf = Vec::with_capacity(rgb.len() / 3 * 4);
-    for px in rgb.as_chunks::<3>().0 {
-        buf.extend_from_slice(&[px[0], px[1], px[2], 255]);
+    let mut buf = vec![255u8; rgb.len() / 3 * 4];
+    for (dst, px) in buf.chunks_exact_mut(4).zip(rgb.as_chunks::<3>().0) {
+        dst[0] = px[0];
+        dst[1] = px[1];
+        dst[2] = px[2];
     }
     RgbaImage::from_raw(width as u32, height as u32, buf)
         .expect("RGB->RGBA 尺寸应一致")
@@ -2306,6 +2356,48 @@ mod tests {
         // 第二页应是纯背景（浅色），没有黑字
         let ink1 = region_ink_mask(&pages[1]);
         assert!(!ink1.iter().any(|&b| b), "第二页应为纯背景无墨迹");
+    }
+
+    /// 单张背景（background_pages 为空）跨多页时，后续页应复用首页的预览底图，
+    /// 而不是每页重新解码原图再做一次慢速缩放；复用后两页背景像素应一致。
+    #[test]
+    fn preview_tail_pages_reuse_first_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let bg = dir.path().join("bg_gradient.png");
+        let (w, h) = (4200u32, 600u32);
+        let mut img = RgbImage::new(w, h);
+        for (x, _y, px) in img.enumerate_pixels_mut() {
+            *px = Rgb([(x % 251) as u8, (x % 241) as u8, (x % 239) as u8]);
+        }
+        img.save(&bg).unwrap();
+
+        let mut params = HandwritingParams {
+            background_path: bg.to_string_lossy().into_owned(),
+            math_enabled: false,
+            ..Default::default()
+        };
+        // 第 2 页放一个图形，强制生成两页；无文字 → 未覆盖区域都是纯背景。
+        let mut shape = crate::core::shapes::ShapeSpec::new(
+            crate::core::shapes::ShapeKind::Rect,
+            100.0,
+            100.0,
+            80.0,
+            60.0,
+        );
+        shape.page = 2;
+        params.shapes = vec![shape];
+
+        let pages = render_all_pages_preview(&params, 7).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].dimensions(), pages[1].dimensions());
+        let (pw, ph) = (pages[0].width() as usize, pages[0].height() as usize);
+        assert_eq!(pw, PREVIEW_MAX_WIDTH as usize, "超大背景预览应降采样");
+        // 只比较底部（远离第 2 页图形包围盒）的背景像素。
+        for y in (ph * 2 / 3)..ph {
+            let row = &pages[0].as_raw()[y * pw * 4..(y + 1) * pw * 4];
+            let row1 = &pages[1].as_raw()[y * pw * 4..(y + 1) * pw * 4];
+            assert_eq!(row, row1, "第 {y} 行背景应与首页逐像素一致");
+        }
     }
 
     #[test]

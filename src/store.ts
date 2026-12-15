@@ -1127,6 +1127,9 @@ export function buildParams(): UiParams {
 // ---------------------------------------------------------------- 预览渲染
 
 let renderSeq = 0;
+/// 单飞渲染：上一轮未结束时只记一次「待重渲」，避免多页慢渲染时请求排队堆积。
+let renderInFlight = false;
+let renderPending = false;
 
 function classifyRenderError(message: string): "font" | "background" | "other" {
   // 角色 / 文字区域的字体、文档后续页背景都不是「换主字体 / 换纸张」能修的
@@ -1141,39 +1144,53 @@ function classifyRenderError(message: string): "font" | "background" | "other" {
 
 /** 立即重渲染（后台执行，UI 不阻塞；过期结果丢弃）。 */
 export async function doRender(): Promise<void> {
-  const seq = ++renderSeq;
-  store.rendering = true;
-  store.status = "渲染中…";
+  if (renderInFlight) {
+    renderPending = true;
+    // 让在途渲染的结果直接过期，避免旧参数预览短暂闪回
+    renderSeq++;
+    return;
+  }
+  renderInFlight = true;
   try {
-    const { pages, warnings } = await api.renderPreview(buildParams());
-    if (seq !== renderSeq) return;
-    const stamp = Date.now();
-    store.previewPages = pages.map((p) => ({
-      url: `${assetUrl(p.path)}?v=${stamp}`,
-      width: p.width,
-      height: p.height,
-    }));
-    if (store.pageIndex >= pages.length) store.pageIndex = 0;
-    store.mathWarnings = warnings ?? [];
-    store.status =
-      store.mathWarnings.length > 0
-        ? `预览完成，共 ${pages.length} 页（有 ${store.mathWarnings.length} 处公式无法识别）`
-        : `预览完成，共 ${pages.length} 页`;
-    // 只清理「渲染产生」的错误：导出/预设错误不应被一次成功渲染顺手擦掉
-    if (store.errorSource === "render") {
-      store.errorBanner = "";
-      store.errorKind = "";
-      store.errorSource = "";
-    }
-  } catch (e) {
-    if (seq !== renderSeq) return;
-    const message = String(e);
-    store.status = `渲染失败：${message}`;
-    store.errorBanner = message;
-    store.errorKind = classifyRenderError(message);
-    store.errorSource = "render";
+    do {
+      renderPending = false;
+      const seq = ++renderSeq;
+      store.rendering = true;
+      store.status = "渲染中…";
+      try {
+        const { pages, warnings } = await api.renderPreview(buildParams());
+        if (seq !== renderSeq) continue;
+        const stamp = Date.now();
+        store.previewPages = pages.map((p) => ({
+          url: `${assetUrl(p.path)}?v=${stamp}`,
+          width: p.width,
+          height: p.height,
+        }));
+        if (store.pageIndex >= pages.length) store.pageIndex = 0;
+        store.mathWarnings = warnings ?? [];
+        store.status =
+          store.mathWarnings.length > 0
+            ? `预览完成，共 ${pages.length} 页（有 ${store.mathWarnings.length} 处公式无法识别）`
+            : `预览完成，共 ${pages.length} 页`;
+        // 只清理「渲染产生」的错误：导出/预设错误不应被一次成功渲染顺手擦掉
+        if (store.errorSource === "render") {
+          store.errorBanner = "";
+          store.errorKind = "";
+          store.errorSource = "";
+        }
+      } catch (e) {
+        if (seq !== renderSeq) continue;
+        const message = String(e);
+        store.status = `渲染失败：${message}`;
+        store.errorBanner = message;
+        store.errorKind = classifyRenderError(message);
+        store.errorSource = "render";
+      }
+    } while (renderPending);
   } finally {
-    if (seq === renderSeq) store.rendering = false;
+    renderInFlight = false;
+    renderPending = false;
+    store.rendering = false;
   }
 }
 

@@ -1221,6 +1221,7 @@ pub fn layout_paragraphs_styled_with_math<'f>(
 
     let mut all_lines: Vec<StyledLine> = Vec::new();
     let mut math = math;
+    let t_layout = std::time::Instant::now();
     for (idx, para) in paragraphs.iter().enumerate() {
         if let Some(ctx) = math.as_deref_mut() {
             ctx.para = idx;
@@ -1244,6 +1245,11 @@ pub fn layout_paragraphs_styled_with_math<'f>(
         }
         all_lines.extend(lines);
     }
+    crate::core::engine::dbg_log(
+        &format!("段落逐段排版合计（{} 段 / {} 行）", paragraphs.len(), all_lines.len()),
+        t_layout.elapsed().as_millis(),
+    );
+    let t_pages = std::time::Instant::now();
 
     let has_math = all_lines
         .iter()
@@ -1293,6 +1299,7 @@ pub fn layout_paragraphs_styled_with_math<'f>(
             layers: current_layers,
         });
     }
+    crate::core::engine::dbg_log("行→整页掩码分页完成", t_pages.elapsed().as_millis());
     pages
 }
 

@@ -139,19 +139,64 @@ fn render_preview(
         }
     }
 
-    let out: Vec<PngPage> = pages
-        .iter()
-        .enumerate()
-        .map(|(i, page)| {
-            let path = dir.join(format!("preview-{seed}-{i}.png"));
-            page.save(&path).map_err(|e| e.to_string())?;
-            Ok::<PngPage, String>(PngPage {
-                path: path.to_string_lossy().into_owned(),
-                width: page.width(),
-                height: page.height(),
+    // 多页 PNG 并行编码：各页独立 buffer，输出顺序仍按页索引稳定。
+    // 4096×5783 级预览每页编码约 0.15s，19 页串行近 3s；并行后按核数摊薄。
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+        .min(pages.len().max(1));
+    let pages_ref = &pages;
+    let dir_ref = &dir;
+    let mut slots: Vec<Option<PngPage>> = (0..pages.len()).map(|_| None).collect();
+    let mut save_err: Option<String> = None;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                s.spawn(move || {
+                    let mut results = Vec::new();
+                    for i in (worker..pages_ref.len()).step_by(workers) {
+                        let page = &pages_ref[i];
+                        let path = dir_ref.join(format!("preview-{seed}-{i}.png"));
+                        let result = page.save(&path).map_err(|e| e.to_string()).map(|()| {
+                            PngPage {
+                                path: path.to_string_lossy().into_owned(),
+                                width: page.width(),
+                                height: page.height(),
+                            }
+                        });
+                        results.push((i, result));
+                    }
+                    results
+                })
             })
-        })
-        .collect::<Result<_, _>>()?;
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(results) => {
+                    for (i, result) in results {
+                        match result {
+                            Ok(page) => slots[i] = Some(page),
+                            Err(e) => {
+                                if save_err.is_none() {
+                                    save_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    if save_err.is_none() {
+                        save_err = Some("保存预览图失败：编码线程异常".into());
+                    }
+                }
+            }
+        }
+    });
+    if let Some(e) = save_err {
+        return Err(e);
+    }
+    let out: Vec<PngPage> = slots.into_iter().map(|p| p.unwrap()).collect();
 
     let w = pages.first().map(|p| p.width()).unwrap_or(0);
     let h = pages.first().map(|p| p.height()).unwrap_or(0);
