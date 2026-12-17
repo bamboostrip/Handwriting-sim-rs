@@ -32,7 +32,6 @@ import QuickChecklist from "./QuickChecklist.vue";
 import {
   chooseBackground,
   chooseSdtPack,
-  clearSdtPack,
   cleanText,
   currentBackgroundLabel,
   currentFontLabel,
@@ -47,6 +46,7 @@ import {
   loadPresetFromDialog,
   openTextEditor,
   paragraphLayoutActive,
+  restoreSdtPack,
   savePanelCollapseState,
   savePresetToDialog,
   selectPreset,
@@ -139,7 +139,7 @@ const contentSummary = computed(() => {
 
 const styleSummary = computed(() => {
   const font = store.fontPath.trim() ? currentFontLabel() : "未选字体";
-  return store.sdtEnabled ? `${font} · SDT 轨迹` : font;
+  return store.sdtEnabled ? `${font} · SDT 轨迹（实验）` : font;
 });
 const layoutSummary = computed(() => `${store.fontSize}px · 行距 ${store.lineSpacing}`);
 
@@ -333,17 +333,17 @@ function dismissImportNotice(): void {
           <div class="group-card">
             <span class="group-legend">SDT 轨迹渲染（实验）</span>
             <div class="field-row" style="margin-bottom: 4px">
-              <NCheckbox v-model:checked="store.sdtEnabled" :disabled="!store.sdtPackPath">
+              <NCheckbox v-model:checked="store.sdtEnabled">
                 启用（常用汉字按笔顺轨迹画）
               </NCheckbox>
             </div>
             <div class="field-row" style="margin-bottom: 4px">
               <span class="field-label">轨迹包</span>
               <NButton size="tiny" secondary type="primary" @click="chooseSdtPack()">
-                选择轨迹包 (.zip)
+                导入自定义轨迹包 (.zip)
               </NButton>
-              <NButton v-if="store.sdtPackPath" size="tiny" quaternary @click="clearSdtPack()">
-                清除
+              <NButton v-if="store.sdtPackPath" size="tiny" quaternary @click="restoreSdtPack()">
+                恢复内置
               </NButton>
             </div>
             <div
@@ -353,11 +353,8 @@ function dismissImportNotice(): void {
             >
               {{ store.sdtPackPath }}
             </div>
-            <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
-              轨迹包内含 4e00.npy 这类文件（参考 MarkdownToHandwrite 格式）；
-              不在包里的字符与打印体仍用当前字体，公式仍走现有公式管线；
-              开启后各角色手写汉字共用同一套轨迹。
-              轨迹包需自行准备（授权原因不内置，也不提供下载）。
+            <div v-else class="hint-line" style="margin-top: 0; margin-bottom: 0">
+              内置 sdt_trajectories.zip
             </div>
           </div>
 

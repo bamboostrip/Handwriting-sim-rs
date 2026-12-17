@@ -83,22 +83,32 @@ fn sdt_store_for(params: &HandwritingParams) -> Result<Option<Arc<SdtStore>>, En
     if !params.sdt_enabled {
         return Ok(None);
     }
-    let path = params.sdt_pack_path.trim();
-    if path.is_empty() {
-        return Err(EngineError::Params(ParamsError::SdtPackMissing));
+    let custom = params.sdt_pack_path.trim();
+    if !custom.is_empty() && !Path::new(custom).exists() {
+        return Err(EngineError::Params(ParamsError::SdtPackMissingFile(
+            custom.to_string(),
+        )));
     }
-    let mtime = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let key = (path.to_string(), mtime);
+    let (key, custom_path) = if custom.is_empty() {
+        // 空路径 = 内置轨迹包（随二进制分发，不需要外部文件）。
+        (("builtin://sdt_trajectories.zip".to_string(), 0u64), None)
+    } else {
+        let mtime = std::fs::metadata(custom)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ((custom.to_string(), mtime), Some(Path::new(custom)))
+    };
     let cache = SDT_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Some(store) = cache.lock().ok().and_then(|m| m.get(&key).cloned()) {
         return Ok(Some(store));
     }
-    let store = Arc::new(SdtStore::open(Path::new(path)).map_err(EngineError::Sdt)?);
+    let store = Arc::new(match custom_path {
+        Some(path) => SdtStore::open(path).map_err(EngineError::Sdt)?,
+        None => SdtStore::open_bundled().map_err(EngineError::Sdt)?,
+    });
     if let Ok(mut map) = cache.lock() {
         if map.len() >= 2 {
             map.clear();
@@ -2701,6 +2711,35 @@ mod tests {
         fallback_on.text = "二A".into();
         let fb_on = render_preview(&fallback_on, 11).unwrap();
         assert_eq!(fb_base.as_raw(), fb_on.as_raw(), "未覆盖字符应回退字体");
+    }
+
+    #[test]
+    fn empty_sdt_pack_path_uses_bundled_pack() {
+        let Some(font) = system_font() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = dir.path().join("bg.png");
+        let mut img = RgbImage::new(400, 300);
+        for px in img.pixels_mut() {
+            *px = Rgb([255, 255, 255]);
+        }
+        img.save(&bg).unwrap();
+
+        let mut base = make_params(&font, &bg);
+        base.text = "永A".into();
+        base.math_enabled = false;
+        base.validate().expect("开启内置轨迹包前应通过校验");
+        let base_img = render_preview(&base, 11).unwrap();
+
+        let mut on = base.clone();
+        on.sdt_enabled = true;
+        on.sdt_pack_path = "   ".into();
+        on.validate().expect("空轨迹包路径应回退内置包并通过校验");
+        let on_img = render_preview(&on, 11).unwrap();
+        assert_ne!(
+            base_img.as_raw(),
+            on_img.as_raw(),
+            "空路径启用 SDT 时应使用内置轨迹包改变汉字笔迹"
+        );
     }
 
     #[test]

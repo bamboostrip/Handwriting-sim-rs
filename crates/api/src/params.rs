@@ -444,7 +444,7 @@ pub struct UiParams {
     pub grid: Option<handwrite_sim::core::grid::GridLayout>,
     /// 是否把 `$…$` / `$$…$$` 识别为公式（缺省视为开启，旧工程文件不带该字段）
     pub math_enabled: bool,
-    /// SDT 轨迹渲染：需要用户提供轨迹包（zip 或目录）
+    /// SDT 轨迹渲染（实验性）：轨迹包路径（zip 或目录）留空时使用内置包
     pub sdt_enabled: bool,
     pub sdt_pack_path: String,
     /// 墨迹级后处理（弹性 / 浓淡 / 飞白）

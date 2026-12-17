@@ -487,8 +487,6 @@ pub enum ParamsError {
     MiswriteRate { value: f32 },
     #[error("格子参数无效：格宽 / 行步进必须大于 1px，坐标不能为负（当前 cell_w={cell_w}，row_step={row_step}）")]
     InvalidGrid { cell_w: f32, row_step: f32 },
-    #[error("已开启 SDT 轨迹渲染但未选择轨迹包")]
-    SdtPackMissing,
     #[error("SDT 轨迹包不存在：{0}")]
     SdtPackMissingFile(String),
     #[error("{name} 必须在 0~1 之间：{value}")]
@@ -620,11 +618,12 @@ pub struct HandwritingParams {
     #[serde(default = "default_true")]
     pub math_enabled: bool,
 
-    // ---- SDT 轨迹渲染（可选轨迹包；未覆盖字符回退到当前字体轮廓）----
-    /// 是否启用 SDT 轨迹渲染（需要 `sdt_pack_path` 指向轨迹包）。
+    // ---- SDT 轨迹渲染（实验性；未覆盖字符回退到当前字体轮廓）----
+    /// 是否启用 SDT 轨迹渲染（`sdt_pack_path` 留空时使用内置轨迹包）。
     #[serde(default)]
     pub sdt_enabled: bool,
-    /// 轨迹包路径：zip（内含 `<码点>.npy`）或目录（`<码点>.npy`），由用户自行提供。
+    /// 自定义轨迹包路径：zip（内含 `<码点>.npy`）或目录（`<码点>.npy`）；
+    /// 留空 = 使用内置 `sdt_trajectories.zip`。
     #[serde(default)]
     pub sdt_pack_path: String,
 
@@ -780,10 +779,8 @@ impl HandwritingParams {
         }
         if self.sdt_enabled {
             let pack = self.sdt_pack_path.trim();
-            if pack.is_empty() {
-                return Err(ParamsError::SdtPackMissing);
-            }
-            if !std::path::Path::new(pack).exists() {
+            // 空路径使用内置轨迹包（编译进二进制）；自定义包必须存在。
+            if !pack.is_empty() && !std::path::Path::new(pack).exists() {
                 return Err(ParamsError::SdtPackMissingFile(pack.to_string()));
             }
         }

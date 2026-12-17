@@ -202,9 +202,9 @@ export interface UiParams {
   grid?: GridLayout | null;
   /** 是否把 `$…$` / `$$…$$` 识别为公式（缺省 = 开启） */
   mathEnabled?: boolean;
-  /** 是否启用 SDT 轨迹渲染（需要轨迹包路径） */
+  /** 是否启用 SDT 轨迹渲染（实验性） */
   sdtEnabled?: boolean;
-  /** SDT 轨迹包路径（zip 或目录，用户自行提供） */
+  /** 自定义 SDT 轨迹包路径（zip 或目录）；留空 = 使用内置 sdt_trajectories.zip */
   sdtPackPath?: string;
   /** 墨迹级后处理（弹性 / 浓淡 / 飞白） */
   ink?: UiInkEffects;

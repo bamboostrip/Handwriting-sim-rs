@@ -475,7 +475,7 @@ export const store = reactive({
   boundsVisible: false,
   boundsColor: "#4ca6a6",
   mathEnabled: true,
-  // ---- SDT 轨迹渲染（实验性；轨迹包由用户自行提供）----
+  // ---- SDT 轨迹渲染（实验性；轨迹包留空 = 使用内置 sdt_trajectories.zip）----
   sdtEnabled: false,
   sdtPackPath: "",
   // ---- 墨迹级后处理（界面用百分比 0~100，下发时换算成 0~1）----
@@ -1406,20 +1406,20 @@ export async function chooseFont(): Promise<void> {
   if (typeof p === "string") store.fontPath = p;
 }
 
-/** 选择 SDT 轨迹包（.zip）；选中后自动开启轨迹渲染。 */
+/** 导入自定义 SDT 轨迹包（.zip）；选中后替换内置包并自动开启轨迹渲染。 */
 export async function chooseSdtPack(): Promise<void> {
   const p = await dialogs.pickSdtPack();
   if (typeof p === "string") {
     store.sdtPackPath = p;
     store.sdtEnabled = true;
-    store.status = "已选择 SDT 轨迹包";
+    store.status = "已导入自定义 SDT 轨迹包";
   }
 }
 
-export function clearSdtPack(): void {
+/** 丢弃自定义轨迹包，恢复使用内置 sdt_trajectories.zip。 */
+export function restoreSdtPack(): void {
   store.sdtPackPath = "";
-  store.sdtEnabled = false;
-  store.status = "已清除 SDT 轨迹包";
+  store.status = "已恢复内置 SDT 轨迹包";
 }
 
 export async function chooseBackground(): Promise<void> {

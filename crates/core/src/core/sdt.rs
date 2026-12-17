@@ -1,7 +1,8 @@
 //! SDT 轨迹后端：读取「每字一个 .npy」的轨迹包（zip 或目录），把笔顺折线
-//! 画成字迹掩码。对应 MarkdownToHandwrite 的 `sdt_renderer.py`。
+//! 画成字迹掩码。
 //!
-//! 轨迹包由用户自行提供（参考实现的轨迹数据授权未清，不随本仓库分发）：
+//! 默认使用编译进二进制的内置轨迹包 `assets/sdt_trajectories.zip`；也支持
+//! 调用方传入自定义包：
 //! - zip 或目录里是 `<小写码点>.npy`（如 `4e00.npy`）；zip 内允许 `coords/` 前缀；
 //! - 每个 `.npy` 是 float32 `(N, 4..)` 数组：前两列是相对 dx/dy 增量，第 4 列
 //!   （下标 3）为笔画结束标记，第 5 列（下标 4，可选）为整字结束标记。
@@ -10,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +19,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rand_distr::{Distribution, Normal};
 
-/// 轨迹渲染风格（默认值对齐 MarkdownToHandwrite 的 TrajectoryStyle / config）。
+/// 轨迹渲染风格（默认值对齐参考实现的 TrajectoryStyle / config）。
 #[derive(Debug, Clone, Copy)]
 pub struct SdtStyle {
     /// 统一笔宽（em 的 1/256 单位；16 = 6.25% em）。
@@ -54,10 +55,16 @@ type GlyphStrokes = Arc<Vec<Vec<[f32; 2]>>>;
 const GLYPH_CACHE_LIMIT: usize = 4096;
 /// 单个字形文件大小上限：正常轨迹只有几 KB；防坏包 / 压弹把内存撑爆。
 const MAX_GLYPH_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// 内置轨迹包（6763 个常用汉字），随二进制一起分发。
+const BUNDLED_PACK: &[u8] = include_bytes!("../../../../assets/sdt_trajectories.zip");
+
+/// zip 后端的读取器：文件或内嵌字节。
+trait ReadSeek: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ReadSeek for T {}
 
 enum Source {
     Zip {
-        reader: Mutex<zip::ZipArchive<BufReader<File>>>,
+        reader: Mutex<zip::ZipArchive<Box<dyn ReadSeek>>>,
         index: HashMap<char, String>,
     },
     Dir {
@@ -113,8 +120,17 @@ impl SdtStore {
         }
 
         let file = File::open(path).map_err(|e| format!("打开 SDT 轨迹包失败 {path:?}：{e}"))?;
-        let archive = zip::ZipArchive::new(BufReader::new(file))
-            .map_err(|e| format!("读取 SDT 轨迹包失败 {path:?}：{e}"))?;
+        Self::open_zip(BufReader::new(file), &format!("{path:?}"))
+    }
+
+    /// 打开内置轨迹包（编译进二进制，不依赖外部文件）。
+    pub fn open_bundled() -> Result<Self, String> {
+        Self::open_zip(Cursor::new(BUNDLED_PACK), "内置 sdt_trajectories.zip")
+    }
+
+    fn open_zip<R: Read + Seek + Send + 'static>(reader: R, label: &str) -> Result<Self, String> {
+        let archive = zip::ZipArchive::new(Box::new(reader) as Box<dyn ReadSeek>)
+            .map_err(|e| format!("读取 SDT 轨迹包失败 {label}：{e}"))?;
         let mut index = HashMap::new();
         for name in archive.file_names() {
             let Ok(name) = name else {
@@ -131,7 +147,7 @@ impl SdtStore {
         }
         if index.is_empty() {
             return Err(format!(
-                "SDT 轨迹包里没有找到 <码点>.npy 轨迹文件：{path:?}"
+                "SDT 轨迹包里没有找到 <码点>.npy 轨迹文件：{label}"
             ));
         }
         Ok(Self {
@@ -786,5 +802,22 @@ mod tests {
         let strokes = store.strokes('一').unwrap();
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0].len(), 2);
+    }
+
+    #[test]
+    fn bundled_pack_is_embedded_and_has_common_hanzi() {
+        let store = SdtStore::open_bundled().expect("内置轨迹包应可读取");
+        for ch in ['一', '永', '字'] {
+            assert!(store.contains(ch), "内置轨迹包应包含「{ch}」");
+            let strokes = store.strokes(ch).expect("应能解析轨迹");
+            assert!(!strokes.is_empty(), "「{ch}」应有笔画");
+        }
+        assert!(!store.contains('A'), "拉丁字母不在内置汉字轨迹里");
+
+        // 内置包与自定义包走同一套按需加载 / 渲染逻辑
+        let (w, h) = (100usize, 100usize);
+        let mut mask = vec![false; w * h];
+        assert!(store.rasterize_char('一', 10.0, 20.0, 80.0, 60.0, 80.0, &mut mask, w, h));
+        assert!(mask.iter().any(|&b| b));
     }
 }
