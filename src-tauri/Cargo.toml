@@ -1,6 +1,6 @@
 [package]
 name = "handwrite-sim-tauri"
-version = "0.6.2"
+version = "0.6.3"
 
 
 edition = "2021"
@@ -26,6 +26,5 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "blo
 zip = { version = "9", default-features = false, features = ["deflate"] }
 handwrite-sim = { path = "../crates/core" }
 handwrite-sim-api = { path = "../crates/api" }
-
 
 
