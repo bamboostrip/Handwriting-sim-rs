@@ -45,7 +45,6 @@ import {
   loadPanelCollapseState,
   loadPresetFromDialog,
   openTextEditor,
-  paragraphLayoutActive,
   restoreSdtPack,
   savePanelCollapseState,
   savePresetToDialog,
@@ -109,9 +108,6 @@ const gridSummary = computed(() => {
   if (!g) return "";
   return `格宽 ${Math.round(g.cellW)}px · 行距 ${Math.round(g.rowStep)}px · ${g.cols} 格/行`;
 });
-/** 正文是否走段落排版（与 buildParams 判定一致；单段带格式同样会忽略格子） */
-const paraLayout = computed(() => paragraphLayoutActive());
-
 const textParaCount = computed(
   () =>
     store.paragraphs.filter(
@@ -490,17 +486,11 @@ function dismissImportNotice(): void {
               {{ gridSummary }}
             </div>
             <div class="hint-line" style="margin-top: 0; margin-bottom: 0">
-              开启后每个字固定落在自己的格子里，字水平/竖直间距与边距不再参与排版。
+              开启后每个字固定落在自己的格子里，字水平/竖直间距、边距及段落对齐/缩进不再参与排版；
+              多段与导入正文按段逐行入格。
             </div>
             <div
-              v-if="store.gridEnabled && paraLayout"
-              class="hint-line"
-              style="margin-top: 0; margin-bottom: 0"
-            >
-              当前正文会按段落排版（多段，或带对齐/缩进/富文本样式），一字一格只作用于纯文本正文，此时不会生效。
-            </div>
-            <div
-              v-if="store.gridEnabled && store.mathEnabled && !paraLayout"
+              v-if="store.gridEnabled && store.mathEnabled"
               class="hint-line"
               style="margin-top: 0; margin-bottom: 0"
             >

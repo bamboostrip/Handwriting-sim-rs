@@ -93,7 +93,8 @@ cargo run -p handwrite-sim-mcp -- --allow-read D:\docs --allow-write D:\agent-ou
 CLI 额外支持 `--font` / `--background` 覆盖参数里的字体与背景路径；`--params -` 从标准输入读参数。
 
 `detect_grid` 的结果可以直接写进 `params.grid`（`{ x0, y0, cellW, rowStep, cellH, cols, rows, center }`），
-开启后正文按「一字一格」排版（纯文本路径；段落模式忽略）。
+开启后正文按「一字一格」排版：纯文本与段落正文（含导入 docx / Markdown）都生效；段落每段
+另起一行，格位优先所以段落对齐与首行缩进不参与，格子模式下 `$…$` 按普通字符占格。
 
 `import_markdown` 把 Markdown 转成与桌面端编辑器同构的段落（标题按级别放大字号、正文首行缩进
 2 字符、引用、有序/无序/任务列表、代码块、表格、行内/块级公式、图片占位、`<br>`/`<p>`/`<noindent>`/`<img>`）。

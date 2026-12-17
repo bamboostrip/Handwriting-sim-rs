@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::font::FontFace;
 use crate::core::layout::{
-    draw_miswrite, get_wrong_char, LayoutResult,
+    draw_miswrite, get_wrong_char, resolve_paragraph_chars, FontResolver, LayoutResult,
+    PerturbStyle, StyledLayer, StyledPage,
 };
-use crate::core::models::{HandwritingParams, MiswriteMode};
+use crate::core::models::{HandwritingParams, MiswriteMode, Paragraph, StrikeoutStyle};
 
 /// 格子排版参数（背景图**原始像素**坐标，与区域/图形同一坐标系）。
 ///
@@ -465,32 +466,19 @@ fn is_closing_punct(ch: char, end_chars: &str) -> bool {
     end_chars.contains(ch) || COMMON.contains(ch)
 }
 
-/// 按格子排版一页：第 k 个字符固定落在第 k 个格子中心。
-///
-/// 与 [`crate::core::layout::layout_text`] 的差别：
-/// - 前进量是 `cell_w`（格宽），不是"字形 advance + 字距"；
-/// - 纵向按 `row_step` 走行、按 `cell_h` 居中，不受 `line_spacing` 影响；
-/// - 行内溢出由 `cols` 决定，且不会为了塞字压缩格距。
-///
-/// 换行符、字号扰动、写错字（右上方重写 / 后一格重写）保留；字距/行距扰动
-/// 在格子模式下不生效——它们正是破坏对齐的噪声源。
-#[allow(clippy::too_many_arguments)]
-pub fn layout_grid_text(
-    params: &HandwritingParams,
-    font: &FontFace,
-    rng: &mut impl Rng,
-    text: &str,
-    start: usize,
-    width: usize,
-    height: usize,
-    grid: &GridLayout,
-) -> LayoutResult {
-    let mut mask = vec![false; width * height];
-    let chars: Vec<char> = text.chars().collect();
-    if start >= chars.len() || !grid.is_usable() {
-        return LayoutResult { mask, consumed: start };
-    }
+/// 一页格子排版的实际几何：格宽/格高/行步进与按画布裁剪后的列数/行数。
+struct GridMetrics {
+    cell_w: f32,
+    cell_h: f32,
+    row_step: f32,
+    cols: usize,
+    rows: usize,
+}
 
+fn grid_metrics(grid: &GridLayout, width: usize, height: usize) -> Option<GridMetrics> {
+    if !grid.is_usable() {
+        return None;
+    }
     let cell_w = grid.cell_w.max(1.0);
     let cell_h = if grid.cell_h > 1.0 { grid.cell_h } else { 0.0 };
     let row_step = if grid.row_step > 1.0 {
@@ -525,8 +513,53 @@ pub fn layout_grid_text(
         usable_rows
     };
     if cols == 0 || rows == 0 {
+        return None;
+    }
+    Some(GridMetrics {
+        cell_w,
+        cell_h,
+        row_step,
+        cols,
+        rows,
+    })
+}
+
+/// 按格子排版一页：第 k 个字符固定落在第 k 个格子中心。
+///
+/// 与 [`crate::core::layout::layout_text`] 的差别：
+/// - 前进量是 `cell_w`（格宽），不是"字形 advance + 字距"；
+/// - 纵向按 `row_step` 走行、按 `cell_h` 居中，不受 `line_spacing` 影响；
+/// - 行内溢出由 `cols` 决定，且不会为了塞字压缩格距。
+///
+/// 换行符、字号扰动、写错字（右上方重写 / 后一格重写）保留；字距/行距扰动
+/// 在格子模式下不生效——它们正是破坏对齐的噪声源。
+#[allow(clippy::too_many_arguments)]
+pub fn layout_grid_text(
+    params: &HandwritingParams,
+    font: &FontFace,
+    rng: &mut impl Rng,
+    text: &str,
+    start: usize,
+    width: usize,
+    height: usize,
+    grid: &GridLayout,
+) -> LayoutResult {
+    let mut mask = vec![false; width * height];
+    let chars: Vec<char> = text.chars().collect();
+    if start >= chars.len() || !grid.is_usable() {
         return LayoutResult { mask, consumed: start };
     }
+
+    let Some(GridMetrics {
+        cell_w,
+        cell_h,
+        row_step,
+        cols,
+        rows,
+    }) = grid_metrics(grid, width, height)
+    else {
+        return LayoutResult { mask, consumed: start };
+    };
 
     let normal_font = Normal::new(0.0, f64::from(params.font_size_sigma)).unwrap();
     let normal_strike = Normal::new(0.0, 0.15).unwrap();
@@ -689,6 +722,250 @@ pub fn layout_grid_text(
     LayoutResult { mask, consumed: i }
 }
 
+/// 段落版的格子排版：把每段 runs 解析成带样式的字符后，同样"一字一格"。
+///
+/// - 每段从新行第一格开始，段内 `\n` 换行；段内放不下按列数折行；
+/// - 角色 / 打印体 / 字体 / 字号 / 颜色沿用段落 runs 的解析结果（与普通段落
+///   排版共用 [`resolve_paragraph_chars`]），每页按样式分层返回；
+/// - 段落对齐与首行缩进不参与：格子模式下格位是硬约束，所有段都从行首格开始；
+/// - 与纯文本格子排版一致，不识别 `$…$` 公式（`$` 按普通字符占格）；
+/// - 收尾标点挤末格、字号扰动、写错字（含重写占下一格）行为与纯文本格子一致。
+#[allow(clippy::too_many_arguments)]
+pub fn layout_grid_paragraphs_styled<'f>(
+    params: &HandwritingParams,
+    default_font: &'f FontFace,
+    font_resolver: Option<&FontResolver<'_, 'f>>,
+    rng: &mut impl Rng,
+    paragraphs: &[Paragraph],
+    width: usize,
+    height: usize,
+    grid: &GridLayout,
+) -> Vec<StyledPage> {
+    if paragraphs.is_empty() {
+        return Vec::new();
+    }
+    let Some(GridMetrics {
+        cell_w,
+        cell_h,
+        row_step,
+        cols,
+        rows,
+    }) = grid_metrics(grid, width, height)
+    else {
+        return Vec::new();
+    };
+
+    struct GridPlaced<'a> {
+        ch: char,
+        correct_ch: char,
+        font: &'a FontFace,
+        size: f32,
+        style: PerturbStyle,
+        row: usize,
+        col: usize,
+        squeezed: bool,
+        miswrite: bool,
+        angle: f32,
+        strikeout_style: StrikeoutStyle,
+    }
+
+    let end_chars = params.end_chars.as_str();
+    let normal_strike = Normal::new(0.0, 0.15).unwrap();
+    let mut placed: Vec<GridPlaced<'f>> = Vec::new();
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut row_squeezed = false;
+    let mut first_para = true;
+
+    for para in paragraphs {
+        if !first_para {
+            // 新段落另起一行；上一段刚好写满时与自然折行重合，不会多空一行。
+            row += 1;
+            col = 0;
+            row_squeezed = false;
+        }
+        first_para = false;
+        let resolved = resolve_paragraph_chars(params, default_font, font_resolver, para, None);
+        for sc in resolved {
+            let ch = sc.ch;
+            if ch == '\r' {
+                continue;
+            }
+            if ch == '\n' {
+                row += 1;
+                col = 0;
+                row_squeezed = false;
+                continue;
+            }
+            if col >= cols {
+                // 行满：收尾标点挤进本行末格右半（与纯文本格子排版一致）。
+                if !row_squeezed && is_closing_punct(ch, end_chars) {
+                    let size = sc.font_size.max(1.0);
+                    placed.push(GridPlaced {
+                        ch,
+                        correct_ch: ch,
+                        font: sc.font,
+                        size,
+                        style: sc.style.clone(),
+                        row,
+                        col: cols - 1,
+                        squeezed: true,
+                        miswrite: false,
+                        angle: 0.0,
+                        strikeout_style: sc.miswrite_strikeout_style,
+                    });
+                    row_squeezed = true;
+                    continue;
+                }
+                row += 1;
+                col = 0;
+                row_squeezed = false;
+            }
+
+            // 字号扰动保留：字大一点小一点仍居格心。
+            let mut size = sc.font_size;
+            if sc.font_size_sigma > 0.0 {
+                let dist = Normal::new(0.0, f64::from(sc.font_size_sigma)).unwrap();
+                size = (size + dist.sample(rng) as f32).round();
+            }
+            let size = size.max(1.0);
+
+            let mut is_miswrite = false;
+            let mut draw_ch = ch;
+            let mut angle = 0.0;
+            if sc.miswrite_rate > 0.0 && rng.random_bool(f64::from(sc.miswrite_rate)) {
+                is_miswrite = true;
+                draw_ch = get_wrong_char(ch, rng);
+                angle = normal_strike.sample(rng) as f32;
+            }
+
+            placed.push(GridPlaced {
+                ch: draw_ch,
+                correct_ch: ch,
+                font: sc.font,
+                size,
+                style: sc.style.clone(),
+                row,
+                col,
+                squeezed: false,
+                miswrite: is_miswrite,
+                angle,
+                strikeout_style: sc.miswrite_strikeout_style,
+            });
+            col += 1;
+
+            if is_miswrite && params.miswrite_rewrite_mode == MiswriteMode::Rewrite {
+                // 后文重写：正字单独占下一格（与纯文本格子的重写语义一致）。
+                if col >= cols {
+                    row += 1;
+                    col = 0;
+                    row_squeezed = false;
+                }
+                placed.push(GridPlaced {
+                    ch,
+                    correct_ch: ch,
+                    font: sc.font,
+                    size,
+                    style: sc.style,
+                    row,
+                    col,
+                    squeezed: false,
+                    miswrite: false,
+                    angle: 0.0,
+                    strikeout_style: sc.miswrite_strikeout_style,
+                });
+                col += 1;
+            }
+        }
+    }
+
+    if placed.is_empty() {
+        return vec![StyledPage { layers: Vec::new() }];
+    }
+
+    // 全局行号 → 页内行号；每页最多 rows 行（已按画布裁剪）。
+    let page_count = placed.iter().map(|p| p.row).max().unwrap_or(0) / rows + 1;
+    let mut page_items: Vec<Vec<&GridPlaced<'f>>> = vec![Vec::new(); page_count];
+    for item in &placed {
+        page_items[item.row / rows].push(item);
+    }
+
+    let mut pages = Vec::with_capacity(page_count);
+    for (page_index, items) in page_items.into_iter().enumerate() {
+        let mut unique_styles: Vec<PerturbStyle> = Vec::new();
+        for item in &items {
+            if !unique_styles
+                .iter()
+                .any(|s| s.matches(&item.style))
+            {
+                unique_styles.push(item.style.clone());
+            }
+        }
+        let mut style_masks: Vec<Vec<bool>> =
+            vec![vec![false; width * height]; unique_styles.len()];
+        for item in items {
+            let local_row = item.row - page_index * rows;
+            let cell_x = grid.x0 + item.col as f32 * cell_w;
+            let cell_y = grid.y0 + local_row as f32 * row_step;
+            let ascent = item.font.ascent(item.size);
+            let descent = item.font.descent(item.size);
+            let baseline = cell_y + cell_h * 0.5 + (ascent - descent) * 0.5;
+            let advance = item.font.glyph_width(item.ch, item.size);
+            let pen_x = if item.squeezed {
+                // 格心再右移 1/4 格，贴近前一个字（同纯文本格子）。
+                cell_x + (cell_w - advance) * 0.5 + cell_w * 0.25
+            } else if grid.center {
+                cell_x + (cell_w - advance) * 0.5
+            } else {
+                cell_x
+            };
+            let style_idx = unique_styles
+                .iter()
+                .position(|s| s.matches(&item.style))
+                .unwrap();
+            let mask = &mut style_masks[style_idx];
+            item.font.rasterize_styled(
+                item.ch,
+                item.size,
+                pen_x.round(),
+                baseline,
+                mask,
+                width,
+                height,
+                item.style.printed,
+            );
+            if item.miswrite {
+                draw_miswrite(
+                    mask,
+                    width,
+                    height,
+                    item.font,
+                    item.ch,
+                    item.correct_ch,
+                    pen_x,
+                    baseline - ascent,
+                    item.size,
+                    item.angle,
+                    params.miswrite_rewrite_mode == MiswriteMode::Above,
+                    item.strikeout_style,
+                    rng,
+                );
+            }
+        }
+        let layers = unique_styles
+            .into_iter()
+            .zip(style_masks)
+            .filter_map(|(style, mask)| {
+                mask.iter()
+                    .any(|&b| b)
+                    .then_some(StyledLayer { style, mask })
+            })
+            .collect();
+        pages.push(StyledPage { layers });
+    }
+    pages
+}
+
 #[cfg(test)]
 mod tests {
     use rand::SeedableRng;
@@ -696,7 +973,7 @@ mod tests {
 
     use super::*;
     use crate::core::font::FontFace;
-    use crate::core::models::HandwritingParams;
+    use crate::core::models::{HandwritingParams, Paragraph, TextRun, TextRunStyle};
 
     /// 造一张"作文纸"：白底 + 红色格子行 + 行间空隙。
     fn essay_paper(w: u32, h: u32, cell: u32, gap: u32) -> RgbImage {
@@ -1155,5 +1432,134 @@ mod tests {
             .filter(|&idx| res.mask[idx])
             .count();
         assert!(row1_col0 > 0, "「一」应落在第二行第一格");
+    }
+
+    #[test]
+    fn grid_paragraphs_wrap_start_new_rows_and_paginate() {
+        let Some(font) = test_font() else {
+            eprintln!("跳过：未找到 CJK 字体");
+            return;
+        };
+        let params = HandwritingParams {
+            font_size: 30.0,
+            font_size_sigma: 0.0,
+            miswrite_rate: 0.0,
+            ..Default::default()
+        };
+        let grid = GridLayout {
+            x0: 0.0,
+            y0: 0.0,
+            cell_w: 40.0,
+            row_step: 50.0,
+            cell_h: 40.0,
+            cols: 2,
+            rows: 2,
+            center: true,
+        };
+        let paragraphs = vec![
+            Paragraph {
+                text: "永国中".into(),
+                ..Default::default()
+            },
+            Paragraph {
+                text: "一".into(),
+                ..Default::default()
+            },
+        ];
+        let mut rng = StdRng::seed_from_u64(3);
+        let (w, h) = (160usize, 120usize);
+        let pages = layout_grid_paragraphs_styled(
+            &params,
+            &font,
+            None,
+            &mut rng,
+            &paragraphs,
+            w,
+            h,
+            &grid,
+        );
+        assert_eq!(pages.len(), 2, "两段 4 个字在 2×2 格纸上应分两页");
+        let m0 = pages[0].to_combined_mask(w, h);
+        let ink = |mask: &[bool], col: usize, row: usize| -> usize {
+            let x0 = col * 40;
+            let y0 = row * 50;
+            (y0..y0 + 40)
+                .flat_map(|y| (x0..x0 + 40).map(move |x| y * w + x))
+                .filter(|&idx| mask[idx])
+                .count()
+        };
+        assert!(ink(&m0, 0, 0) > 0, "第一段首字应在第 1 行第 1 格");
+        assert!(ink(&m0, 1, 0) > 0, "第一段第 2 字应折到第 1 行第 2 格");
+        assert!(ink(&m0, 0, 1) > 0, "第一段第 3 字应折到第 2 行第 1 格");
+        assert_eq!(ink(&m0, 1, 1), 0, "第 2 行第 2 格应为空");
+
+        let m1 = pages[1].to_combined_mask(w, h);
+        assert!(
+            ink(&m1, 0, 0) > 0,
+            "第二段应另起一行，并落在下一页首行第一格"
+        );
+        assert_eq!(ink(&m1, 1, 0), 0, "第二段只有一个字，第 2 格应为空");
+    }
+
+    #[test]
+    fn grid_paragraphs_preserve_printed_layers() {
+        let Some(font) = test_font() else {
+            eprintln!("跳过：未找到 CJK 字体");
+            return;
+        };
+        let params = HandwritingParams {
+            font_size: 30.0,
+            font_size_sigma: 0.0,
+            perturb_x_sigma: 1.0,
+            perturb_y_sigma: 1.0,
+            perturb_theta_sigma: 0.05,
+            ..Default::default()
+        };
+        let grid = GridLayout {
+            x0: 0.0,
+            y0: 0.0,
+            cell_w: 40.0,
+            row_step: 50.0,
+            cell_h: 40.0,
+            cols: 2,
+            rows: 2,
+            center: true,
+        };
+        let paragraphs = vec![
+            Paragraph {
+                runs: vec![TextRun::new(
+                    "永",
+                    TextRunStyle {
+                        printed: true,
+                        ..Default::default()
+                    },
+                )],
+                ..Default::default()
+            },
+            Paragraph {
+                text: "国".into(),
+                ..Default::default()
+            },
+        ];
+        let mut rng = StdRng::seed_from_u64(4);
+        let pages = layout_grid_paragraphs_styled(
+            &params,
+            &font,
+            None,
+            &mut rng,
+            &paragraphs,
+            160,
+            120,
+            &grid,
+        );
+        assert_eq!(pages.len(), 1);
+        assert!(
+            pages[0].layers.iter().any(|l| l.style.printed),
+            "打印体 run 应保留独立打印层"
+        );
+        assert!(
+            pages[0].layers.iter().any(|l| !l.style.printed),
+            "手写段落应保留手写层"
+        );
     }
 }

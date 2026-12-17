@@ -886,6 +886,21 @@ impl DefaultEngine {
     ) -> (Vec<layout::StyledPage>, bool) {
         let resolver = |p: &str| font_map.and_then(|m| m.get(p)).map(|f| f.as_ref());
         if !params.paragraphs.is_empty() {
+            // 段落正文同样支持格子对齐（导入 docx / Markdown 的正文走这里）。
+            // 格子模式下不识别公式（与纯文本格子一致），$ 按普通字符占格。
+            if let Some(grid_layout) = params.grid.as_ref() {
+                let pages = grid::layout_grid_paragraphs_styled(
+                    params,
+                    font,
+                    Some(&resolver),
+                    rng,
+                    &params.paragraphs,
+                    width,
+                    height,
+                    grid_layout,
+                );
+                return (pages, false);
+            }
             let pages = layout::layout_paragraphs_styled_with_math(
                 params,
                 font,
@@ -2025,6 +2040,72 @@ mod tests {
         let unscaled = scaled_params_for(&params, 2560);
         assert_eq!(unscaled.paragraphs[0].first_line_indent, 280.0);
         assert_eq!(unscaled.grid.unwrap().cell_w, 178.0);
+    }
+
+    #[test]
+    fn grid_applies_to_paragraph_body_path() {
+        let Some(font) = system_font() else {
+            eprintln!("跳过：未找到系统 CJK 字体");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bg = dir.path().join("bg.png");
+        let mut img = RgbImage::new(200, 200);
+        for px in img.pixels_mut() {
+            *px = Rgb([255, 255, 255]);
+        }
+        img.save(&bg).unwrap();
+
+        let mut params = make_params(&font, &bg);
+        params.text.clear();
+        params.font_size = 30.0;
+        params.font_size_sigma = 0.0;
+        params.paragraphs = vec![
+            Paragraph {
+                text: "永国".into(),
+                ..Default::default()
+            },
+            Paragraph {
+                text: "一".into(),
+                ..Default::default()
+            },
+        ];
+        params.grid = Some(grid::GridLayout {
+            x0: 0.0,
+            y0: 0.0,
+            cell_w: 50.0,
+            row_step: 60.0,
+            cell_h: 50.0,
+            cols: 2,
+            rows: 3,
+            center: true,
+        });
+
+        let with_grid = render_preview(&params, 7).unwrap();
+        let mut without = params.clone();
+        without.grid = None;
+        let without_grid = render_preview(&without, 7).unwrap();
+        assert_ne!(
+            with_grid.as_raw(),
+            without_grid.as_raw(),
+            "段落正文（导入 docx/Markdown 走这里）应实际应用格子布局"
+        );
+
+        // 第一段两个字填满首行；第二段另起一行，落在第二行第一格。
+        let ink = |x0: usize, y0: usize| -> usize {
+            let mut n = 0;
+            for y in y0..y0 + 50 {
+                for x in x0..x0 + 50 {
+                    if with_grid.get_pixel(x as u32, y as u32)[0] < 128 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(ink(0, 0) > 0 && ink(50, 0) > 0, "「永国」应落在第 1 行两格");
+        assert!(ink(0, 60) > 0, "第二段「一」应另起一行落在第 2 行第 1 格");
+        assert_eq!(ink(50, 60), 0, "第 2 行第 2 格应为空");
     }
 
     #[test]

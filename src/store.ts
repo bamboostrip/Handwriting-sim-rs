@@ -488,7 +488,7 @@ export const store = reactive({
   startChars: "",
 
   // ---- 格子对齐（作文纸 / 方格纸：一字一格）----
-  /** 是否启用格子对齐（纯文本模式生效） */
+  /** 是否启用格子对齐（纯文本与段落正文均生效） */
   gridEnabled: false,
   /** 当前纸张的格子布局（背景原始像素）；null = 尚未识别 */
   grid: null as GridLayout | null,
@@ -1066,15 +1066,6 @@ function collectParagraphInputs() {
     (r) => r.align !== 0 || r.indentEm !== 0 || (r.runs && r.runs.length > 0),
   );
   return { paras, hasFormat };
-}
-
-/**
- * 当前正文是否会走段落排版路径（多段，或任一段带对齐/缩进/富文本 run）。
- * 格子对齐只作用于纯文本路径，GUI 用它决定是否提示「一字一格不生效」。
- */
-export function paragraphLayoutActive(): boolean {
-  const { paras, hasFormat } = collectParagraphInputs();
-  return paras.length > 1 || hasFormat;
 }
 
 /** 收集表单为引擎参数（对齐原 collect_params 的段落/纯文本分支语义）。 */

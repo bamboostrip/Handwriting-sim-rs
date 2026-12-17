@@ -521,48 +521,38 @@ pub fn layout_paragraph_styled<'f>(
     )
 }
 
-/// 渲染单个段落（分层样式 + 公式支持）。
+/// 段落解析后的单个字符：字体、角色样式与排版扰动参数都已按 run / role 解析。
 ///
-/// `math = Some(..)` 时把 `$…$` / `$$…$$` 压成不可拆的行内盒子；
-/// `None` 时逐字符走原路径（`$` 是普通字符）。
-#[allow(clippy::too_many_arguments)]
-pub fn layout_paragraph_styled_with_math<'f>(
+/// 普通流式段落排版与格子段落排版共用这份解析逻辑，保证两条路径对
+/// 角色、打印体、颜色、字号覆盖的解释一致。
+pub(crate) struct ResolvedChar<'a> {
+    pub(crate) ch: char,
+    pub(crate) font: &'a FontFace,
+    pub(crate) font_size: f32,
+    pub(crate) style: PerturbStyle,
+    pub(crate) word_spacing: f32,
+    pub(crate) word_spacing_sigma: f32,
+    pub(crate) line_spacing_sigma: f32,
+    pub(crate) font_size_sigma: f32,
+    pub(crate) miswrite_rate: f32,
+    pub(crate) miswrite_strikeout_style: StrikeoutStyle,
+    /// 公式：`Some` 时这一项是不可拆的行内盒子（`ch` 为占位符）
+    pub(crate) math: Option<Arc<FormulaPlan>>,
+}
+
+/// 把段落的 runs 解析成逐字符的绘制信息（角色字体/字号/颜色/打印体/错字设置）。
+///
+/// `math = Some(..)` 时把 `$…$` / `$$…$$` 压成不可拆的行内盒子；`None` 时逐字符
+/// 走原路径（`$` 是普通字符）。不做任何排版/测宽，只做样式解析。
+pub(crate) fn resolve_paragraph_chars<'f>(
     params: &HandwritingParams,
     default_font: &'f FontFace,
     font_resolver: Option<&FontResolver<'_, 'f>>,
-    rng: &mut impl Rng,
     paragraph: &Paragraph,
-    width: usize,
-    math: Option<&mut MathCtx<'_>>,
-) -> Vec<StyledLine> {
-
-    let width_f = width as f32;
-    let mut math = math;
-    // 文字区域是自由盒子（有自动撑高），保持"公式撑高行距"的旧行为；
-    // 正文要贴合信纸横线，行内公式不改变行距（见下方行高补偿与缩放）。
-    let in_region = math.as_deref().is_some_and(|c| c.region.is_some());
-    let line_spacing = params.total_line_spacing();
-    let end_chars = params.end_chars.as_str();
-    let start_chars = params.start_chars.as_str();
-
+    mut math: Option<&mut MathCtx<'_>>,
+) -> Vec<ResolvedChar<'f>> {
     let effective_runs = paragraph.effective_runs();
-
-    struct ResolvedChar<'a> {
-        ch: char,
-        font: &'a FontFace,
-        font_size: f32,
-        style: PerturbStyle,
-        word_spacing: f32,
-        word_spacing_sigma: f32,
-        line_spacing_sigma: f32,
-        font_size_sigma: f32,
-        miswrite_rate: f32,
-        miswrite_strikeout_style: StrikeoutStyle,
-        /// 公式：`Some` 时这一项是不可拆的行内盒子（`ch` 为占位符）
-        math: Option<Arc<FormulaPlan>>,
-    }
-
-    let mut resolved_chars: Vec<ResolvedChar> = Vec::new();
+    let mut resolved_chars: Vec<ResolvedChar<'f>> = Vec::new();
 
     for run in &effective_runs {
         let style = &run.style;
@@ -700,6 +690,41 @@ pub fn layout_paragraph_styled_with_math<'f>(
             }
         }
     }
+
+    resolved_chars
+}
+
+/// 渲染单个段落（分层样式 + 公式支持）。
+///
+/// `math = Some(..)` 时把 `$…$` / `$$…$$` 压成不可拆的行内盒子；
+/// `None` 时逐字符走原路径（`$` 是普通字符）。
+#[allow(clippy::too_many_arguments)]
+pub fn layout_paragraph_styled_with_math<'f>(
+    params: &HandwritingParams,
+    default_font: &'f FontFace,
+    font_resolver: Option<&FontResolver<'_, 'f>>,
+    rng: &mut impl Rng,
+    paragraph: &Paragraph,
+    width: usize,
+    math: Option<&mut MathCtx<'_>>,
+) -> Vec<StyledLine> {
+
+    let width_f = width as f32;
+    let mut math = math;
+    // 文字区域是自由盒子（有自动撑高），保持"公式撑高行距"的旧行为；
+    // 正文要贴合信纸横线，行内公式不改变行距（见下方行高补偿与缩放）。
+    let in_region = math.as_deref().is_some_and(|c| c.region.is_some());
+    let line_spacing = params.total_line_spacing();
+    let end_chars = params.end_chars.as_str();
+    let start_chars = params.start_chars.as_str();
+
+    let resolved_chars = resolve_paragraph_chars(
+        params,
+        default_font,
+        font_resolver,
+        paragraph,
+        math.as_deref_mut(),
+    );
 
     if resolved_chars.is_empty() || width == 0 {
         return Vec::new();
